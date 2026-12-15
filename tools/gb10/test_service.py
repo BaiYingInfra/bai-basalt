@@ -5,12 +5,26 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
 
-from serve.gb10 import GgufEngine, cache_key, dialect_for
+from serve.gb10 import GgufEngine, cache_key, dialect_for, expert_options
 from serve.engine.errors import EngineError
 from model_sections import ConvertError
 
 
 class ServiceProperties(unittest.TestCase):
+    def test_shared_memory_budget(self):
+        for layers, experts, active in [(40, 256, 8), (48, 512, 10)]:
+            kv = {"qwen4exp.block_count": layers, "qwen4exp.expert_count": experts,
+                  "qwen4exp.expert_used_count": active}
+            for packed in [33 << 30, 80 << 30]:
+                previous = 0
+                for available in [0, 1 << 30, packed // 2, packed, 2 * packed - 1]:
+                    mmap, cache, count = expert_options(kv, packed, available)
+                    self.assertEqual([mmap, cache], ["--mmap-experts", "--expert-cache"])
+                    self.assertLessEqual(max(previous, layers * active), int(count))
+                    self.assertLessEqual(int(count), layers * experts // 2)
+                    previous = int(count)
+                self.assertEqual(expert_options(kv, packed, 2 * packed), [])
+
     def test_all_shards_participate_in_cache_identity(self):
         with TemporaryDirectory() as root:
             for count in range(1, 6):

@@ -16,6 +16,8 @@ import threading
 import time
 import uuid
 
+import psutil
+
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / "tools"), str(ROOT / "tools/convert")]
 
@@ -109,6 +111,18 @@ def pack(path):
     return target
 
 
+def expert_options(kv, packed_bytes, available):
+    # GB10 shares RAM with CUDA. Leave room for dense weights, staging and other
+    # processes. Uncached experts can use clean, reclaimable file-backed pages.
+    if packed_bytes * 2 <= available:
+        return []
+    layers = kv["qwen4exp.block_count"]
+    total = layers * kv["qwen4exp.expert_count"]
+    floor = layers * kv["qwen4exp.expert_used_count"]
+    slots = max(floor, available * total // (4 * packed_bytes))
+    return ["--mmap-experts", "--expert-cache", str(slots)]
+
+
 def load(path, context):
     kv = GGUFFile(path).metadata
     arch = kv.get("general.architecture")
@@ -127,8 +141,12 @@ def load(path, context):
                 print(line.rstrip(), file=sys.stderr, flush=True)
 
         ProcessEngine.stderr_sink = summarize
-        engine = ProcessEngine(str(BINARY), ["--model", str(pack(path)), "--spec", "0",
-                                             "--max-context", str(context)], env=env)
+        packed = pack(path)
+        options = expert_options(kv, packed.stat().st_size, psutil.virtual_memory().available)
+        if options:
+            LOG.info("memory-mapped experts requested_slots=%s", options[-1])
+        engine = ProcessEngine(str(BINARY), ["--model", str(packed), "--spec", "0",
+                                             "--max-context", str(context), *options], env=env)
     else:
         LOG.info("loading backend=libllama-cuda arch=%s device=CUDA0", arch)
         engine = GgufEngine(path, context)
