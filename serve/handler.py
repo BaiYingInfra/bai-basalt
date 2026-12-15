@@ -175,6 +175,9 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
             """Per-request opt-in (`x-session-conversations: 1`): keep this session pinned to a single slot."""
             return (self.headers.get("x-session-conversations") or "").strip() == "1"
 
+        def log_request(self, code="-", size="-"):
+            self.response_code = code
+
         def log_message(self, fmt, *args):
             pass
 
@@ -566,6 +569,14 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
 
         @starting_guard
         def do_POST(self):
+            audit = getattr(shared, "audit", None)
+            if not audit:
+                return self._post()
+            self.response_code = 500
+            with audit(self):
+                return self._post()
+
+        def _post(self):
             path = request_path(self.path)   # clients post /v1/messages?beta=true
             if not _serves(path, surface):
                 self._drain_body()

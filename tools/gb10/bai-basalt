@@ -1,0 +1,5 @@
+#!/bin/sh
+set -eu
+# The installation probe can run from outside the package.
+cd -P -- "$(dirname -- "$0")"
+exec ./python/bin/python3 -IBu ./serve/gb10.py "$@"

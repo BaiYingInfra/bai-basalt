@@ -86,6 +86,9 @@ IGNORE_MERGES = {"inkling2", "glm4", "glm5", "qwen4"}   # qwen4: the qwen35 spli
 # for these models: a span between special tokens is one piece; a piece starts from its characters, each a one-character
 # entry or else its bytes' fallback tokens (<0xNN>, GGUF type 6), U+2581 read as a space; then the merges by rank
 SENTENCEPIECE = {"gemma4"}
+# MiniCPM5 first separates groups of up to three digits, then applies the GPT split.
+PRE_PATTERNS["minicpm5"] = [r"\p{N}{1,3}", GLM4_PATTERNS[0].replace(r"\p{N}{1,3}", r"\p{N}+")]
+PRE_SOURCES["minicpm5"] = "MINICPM5"
 PRE_PATTERNS["gemma4"] = [r"(?s).+"]
 TYPE_BYTE = 6
 

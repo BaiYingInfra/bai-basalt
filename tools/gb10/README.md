@@ -1,0 +1,9 @@
+# BaiStudio on Linux ARM64, GB10
+
+The Factory recipe builds the upstream Basalt binary with sm_121 and packages it with this single-model loopback entry point. Run the installed package with `./bai-basalt --check` or `./bai-basalt --model /path/to/first.gguf --port 18098 --ctx-size 8192`. Wait for `GET /health` before sending text to `POST /v1/chat/completions` with model `bai-basalt`. Use a fresh absolute `BAISTUDIO_ENGINE_LOG` path per run.
+
+- Qwen4-35B-A3B UD-Q4_K_M and Qwen3.8-Flash-Next IQ3_XXS use Basalt's qwen4exp converter and process. Keep all shards together. First load needs conversion time and additional disk space under `~/.cache/BaiStudio/basalt-models`. The key includes every shard. The Qwen4 cache occupies about 33.3 GiB. Flash-Next has only been checked for pack layout.
+- MiniCPM5-15B-A2.5B Q4_K_M and Qwen3.6-35B-A3B UD-Q4_K_M use the CUDA libllama adapter for GGUF execution. Basalt owns tokenization, templating, request admission, stop handling, and HTTP streaming. The package identity records the exact backend revision. Each request resets the sampler and context.
+- This entry point serves one text request at a time. It does not load a projector or speculative model. Upstream CLI defaults are unchanged.
+
+From the source root run `python -m unittest tools.gb10.test_service` with the dependencies in `tools/gb10/requirements.txt`. Test an extracted package with `python tools/gb10/test_package.py /path/to/package /path/to/first.gguf`.

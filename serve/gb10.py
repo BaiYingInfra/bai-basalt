@@ -1,0 +1,179 @@
+"""BaiStudio single-model, loopback-only Basalt service for Linux ARM64."""
+from __future__ import annotations
+
+import argparse
+from contextlib import contextmanager
+import fcntl
+import hashlib
+import json
+import logging
+import os
+from pathlib import Path
+import signal
+import subprocess
+import sys
+import threading
+import time
+import uuid
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(ROOT), str(ROOT / "tools"), str(ROOT / "tools/convert")]
+
+from gguf_reader import GGUFFile
+from model_sections import expand_shards
+from tokenizer import Tokenizer
+from serve.engine.gguf import GgufEngine, library
+from serve.engine.process import ProcessEngine
+from serve.handler import serve
+from serve.models import chat_protocol, dialect_for
+from serve.router import Router
+from serve.service import Service
+
+LOG = logging.getLogger("basalt")
+BINARY = ROOT / "bin/basalt"
+
+
+def configure_log():
+    LOG.setLevel(logging.INFO)
+    sinks = [logging.StreamHandler()]
+    path = os.environ.get("BAISTUDIO_ENGINE_LOG")
+    if path:
+        try:
+            if not os.path.isabs(path):
+                raise ValueError("relative log path")
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_APPEND, 0o600)
+            sink = logging.StreamHandler(os.fdopen(fd, "a", encoding="utf-8", buffering=1))
+            sinks.append(sink)
+        except (ValueError, OSError):
+            print("WARN engine log unavailable, using stderr", file=sys.stderr)
+    for sink in sinks:
+        sink.setFormatter(logging.Formatter("%(asctime)s %(levelname)s run=%(process)d %(message)s"))
+        LOG.addHandler(sink)
+
+
+@contextmanager
+def audit(handler):
+    request_id = uuid.uuid4().hex[:12]
+    start = time.monotonic()
+    LOG.info("request=%s start", request_id)
+    try:
+        yield
+    except Exception:
+        LOG.error("request=%s interrupted", request_id)
+        raise
+    finally:
+        status = handler.response_code
+        LOG.log(logging.INFO if status < 400 else logging.WARNING,
+                "request=%s status=%s elapsed_ms=%.0f", request_id, status, 1000 * (time.monotonic() - start))
+
+
+@contextmanager
+def loading():
+    start, done = time.monotonic(), threading.Event()
+
+    def heartbeat():
+        while not done.wait(5):
+            LOG.info("loading elapsed_s=%.0f", time.monotonic() - start)
+
+    threading.Thread(target=heartbeat, daemon=True).start()
+    try:
+        yield
+    finally:
+        done.set()
+
+
+def cache_key(path):
+    files = []
+    for shard in expand_shards(path):
+        st = shard.stat()
+        files.append((str(shard.resolve()), st.st_size, st.st_mtime_ns, st.st_ino, st.st_ctime_ns))
+    return hashlib.sha256(json.dumps(["text-v1", files]).encode()).hexdigest()
+
+
+def pack(path):
+    cache = Path.home() / ".cache/BaiStudio/basalt-models"
+    cache.mkdir(parents=True, exist_ok=True)
+    key = cache_key(path)
+    target = cache / (key + ".basalt")
+    with target.with_suffix(".lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if not target.exists():
+            LOG.info("converting GGUF shards to Basalt format")
+            # The upstream converter publishes its result atomically.
+            subprocess.run([sys.executable, "-I", "-B", ROOT / "tools/convert/convert.py",
+                            "--gguf", path, "--no-vision", "--compat-bf16", "--name", path.stem,
+                            "--out", target], check=True)
+            if cache_key(path) != key:
+                target.unlink()
+                raise RuntimeError("input changed during conversion")
+    return target
+
+
+def load(path, context):
+    kv = GGUFFile(path).metadata
+    arch = kv.get("general.architecture")
+    if arch not in ("qwen4exp", "minicpm5_moe", "qwen35moe"):
+        raise ValueError("unsupported GGUF architecture or non-leading shard")
+    template = kv["tokenizer.chat_template"]
+    dialect = dialect_for(arch, template, chat_protocol(kv))
+    tokenizer = Tokenizer.from_metadata(kv)
+    renderer = dialect.template(template)
+    if arch == "qwen4exp":
+        LOG.info("loading backend=basalt arch=%s device=CUDA0", arch)
+        env = dict(os.environ)
+        env["LD_LIBRARY_PATH"] = os.pathsep.join(filter(None, (str(BINARY.parent), env.get("LD_LIBRARY_PATH"))))
+        def summarize(line):
+            if line.strip() and not line.startswith("basalt load:"):
+                print(line.rstrip(), file=sys.stderr, flush=True)
+
+        ProcessEngine.stderr_sink = summarize
+        engine = ProcessEngine(str(BINARY), ["--model", str(pack(path)), "--spec", "0",
+                                             "--max-context", str(context)], env=env)
+    else:
+        LOG.info("loading backend=libllama-cuda arch=%s device=CUDA0", arch)
+        engine = GgufEngine(path, context)
+    return Service(engine, tokenizer, renderer, model_name="bai-basalt", dialect=dialect,
+                   grammar=False, grammar_engine=False)
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--check", action="store_true")
+    ap.add_argument("--model", type=Path)
+    ap.add_argument("--port", type=int, default=18098)
+    ap.add_argument("--ctx-size", type=int, default=8192)
+    a = ap.parse_args()
+    if a.check:
+        library()
+        subprocess.run([BINARY, "--version"], check=True)
+        return
+    if not a.model or not 1 <= a.port <= 65535 or not 512 <= a.ctx_size <= 1048576:
+        ap.error("invalid model, port or context")
+    configure_log()
+    stop = threading.Event()
+    LOG.info("starting context=%d", a.ctx_size)
+    with loading():
+        service = load(a.model.resolve(strict=True), a.ctx_size)
+    service.audit = audit
+    router = Router([service])
+    try:
+        signal.signal(signal.SIGTERM, lambda *_: stop.set())
+        with serve(router, host="127.0.0.1", port=a.port) as server:
+            LOG.info("ready port=%d", a.port)
+            try:
+                stop.wait()
+            finally:
+                server.shutdown()
+    finally:
+        router.stop()
+        with service.fifo:
+            service.engine.close()
+        LOG.info("stopped")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception as error:
+        LOG.error("service failed error=%s", type(error).__name__)
+        raise
