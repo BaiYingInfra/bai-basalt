@@ -1,0 +1,105 @@
+basalt-smoke-_q1frqze/fallback.runtime.log
+2026-12-15 17:31:21,618 INFO run=1548371 starting context=8192
+2026-12-15 17:31:23,221 INFO run=1548371 loading backend=libllama-cuda arch=minicpm5_moe device=CUDA0
+2026-12-15 17:31:27,490 INFO run=1548371 loading elapsed_s=6
+2026-12-15 17:31:32,491 INFO run=1548371 loading elapsed_s=11
+2026-12-15 17:31:32,556 INFO run=1548371 ready port=60737
+2026-12-15 17:31:33,215 INFO run=1548371 request=d9e60bafae64 start
+2026-12-15 17:31:33,215 WARNING run=1548371 request=d9e60bafae64 status=400 elapsed_ms=1
+2026-12-15 17:31:33,217 INFO run=1548371 request=fa6d771db362 start
+2026-12-15 17:31:39,322 INFO run=1548371 request=fa6d771db362 status=200 elapsed_ms=6105
+2026-12-15 17:31:39,324 INFO run=1548371 request=fc2410d7b429 start
+2026-12-15 17:31:39,382 INFO run=1548371 request=fc2410d7b429 status=200 elapsed_ms=58
+2026-12-15 17:31:39,951 INFO run=1548371 stopped
+
+basalt-smoke-_q1frqze/first.runtime.log
+2026-12-15 17:30:37,432 INFO run=1547162 starting context=8192
+2026-12-15 17:30:37,814 INFO run=1547162 loading backend=libllama-cuda arch=minicpm5_moe device=CUDA0
+2026-12-15 17:30:42,433 INFO run=1547162 loading elapsed_s=5
+2026-12-15 17:30:47,434 INFO run=1547162 loading elapsed_s=10
+2026-12-15 17:30:52,184 INFO run=1547162 ready port=40607
+2026-12-15 17:30:52,914 INFO run=1547162 request=3bf2cf592529 start
+2026-12-15 17:30:52,914 WARNING run=1547162 request=3bf2cf592529 status=400 elapsed_ms=1
+2026-12-15 17:30:52,915 INFO run=1547162 request=d7853c61674d start
+2026-12-15 17:30:57,379 INFO run=1547162 request=d7853c61674d status=200 elapsed_ms=4464
+2026-12-15 17:30:57,581 INFO run=1547162 request=768a06e4629d start
+2026-12-15 17:30:57,683 INFO run=1547162 request=768a06e4629d status=200 elapsed_ms=102
+2026-12-15 17:30:58,515 INFO run=1547162 stopped
+
+basalt-smoke-_q1frqze/restart.runtime.log
+2026-12-15 17:31:02,378 INFO run=1547836 starting context=8192
+2026-12-15 17:31:02,767 INFO run=1547836 loading backend=libllama-cuda arch=minicpm5_moe device=CUDA0
+2026-12-15 17:31:07,379 INFO run=1547836 loading elapsed_s=5
+2026-12-15 17:31:12,379 INFO run=1547836 loading elapsed_s=10
+2026-12-15 17:31:12,776 INFO run=1547836 ready port=37143
+2026-12-15 17:31:13,434 INFO run=1547836 request=fd45e30c6c5a start
+2026-12-15 17:31:13,435 WARNING run=1547836 request=fd45e30c6c5a status=400 elapsed_ms=0
+2026-12-15 17:31:13,436 INFO run=1547836 request=b4b5703ef310 start
+2026-12-15 17:31:15,794 INFO run=1547836 request=b4b5703ef310 status=200 elapsed_ms=2358
+2026-12-15 17:31:15,996 INFO run=1547836 request=9e758b483b7d start
+2026-12-15 17:31:16,066 INFO run=1547836 request=9e758b483b7d status=200 elapsed_ms=70
+2026-12-15 17:31:16,629 INFO run=1547836 stopped
+
+basalt-smoke-l9l0xz30/first.runtime.log
+2026-12-15 17:31:43,671 INFO run=1548907 starting context=8192
+2026-12-15 17:31:44,438 INFO run=1548907 loading backend=libllama-cuda arch=qwen35moe device=CUDA0
+2026-12-15 17:31:48,672 INFO run=1548907 loading elapsed_s=5
+2026-12-15 17:31:53,672 INFO run=1548907 loading elapsed_s=10
+2026-12-15 17:31:58,673 INFO run=1548907 loading elapsed_s=15
+2026-12-15 17:32:03,673 INFO run=1548907 loading elapsed_s=20
+2026-12-15 17:32:06,128 INFO run=1548907 ready port=45951
+2026-12-15 17:32:06,155 INFO run=1548907 request=db2cede16f05 start
+2026-12-15 17:32:06,156 WARNING run=1548907 request=db2cede16f05 status=400 elapsed_ms=0
+2026-12-15 17:32:06,158 INFO run=1548907 request=3aeadd602434 start
+2026-12-15 17:32:06,925 INFO run=1548907 request=3aeadd602434 status=200 elapsed_ms=767
+2026-12-15 17:32:07,127 INFO run=1548907 request=42cc1eefe56f start
+2026-12-15 17:32:07,235 INFO run=1548907 request=42cc1eefe56f status=200 elapsed_ms=108
+2026-12-15 17:32:08,213 INFO run=1548907 stopped
+
+basalt-smoke-dqzf_iem/first.runtime.log
+2026-12-15 17:32:13,173 INFO run=1549860 starting context=8192
+2026-12-15 17:32:15,522 INFO run=1549860 loading backend=basalt arch=qwen4exp device=CUDA0
+2026-12-15 17:32:15,525 INFO run=1549860 memory-mapped experts requested_slots=4261
+2026-12-15 17:32:18,223 INFO run=1549860 loading elapsed_s=5
+2026-12-15 17:32:23,224 INFO run=1549860 loading elapsed_s=10
+2026-12-15 17:32:28,224 INFO run=1549860 loading elapsed_s=15
+2026-12-15 17:32:33,224 INFO run=1549860 loading elapsed_s=20
+2026-12-15 17:32:38,224 INFO run=1549860 loading elapsed_s=25
+2026-12-15 17:32:43,225 INFO run=1549860 loading elapsed_s=30
+2026-12-15 17:32:48,226 INFO run=1549860 loading elapsed_s=35
+2026-12-15 17:32:53,227 INFO run=1549860 loading elapsed_s=40
+2026-12-15 17:32:58,228 INFO run=1549860 loading elapsed_s=45
+2026-12-15 17:33:03,228 INFO run=1549860 loading elapsed_s=50
+2026-12-15 17:33:08,228 INFO run=1549860 loading elapsed_s=55
+2026-12-15 17:33:13,229 INFO run=1549860 loading elapsed_s=60
+2026-12-15 17:33:18,229 INFO run=1549860 loading elapsed_s=65
+2026-12-15 17:33:23,229 INFO run=1549860 loading elapsed_s=70
+2026-12-15 17:33:28,230 INFO run=1549860 loading elapsed_s=75
+2026-12-15 17:33:33,231 INFO run=1549860 loading elapsed_s=80
+2026-12-15 17:33:38,231 INFO run=1549860 loading elapsed_s=85
+2026-12-15 17:33:40,388 INFO run=1549860 ready port=46085
+2026-12-15 17:33:40,816 INFO run=1549860 request=801373518124 start
+2026-12-15 17:33:40,817 WARNING run=1549860 request=801373518124 status=400 elapsed_ms=1
+2026-12-15 17:33:40,819 INFO run=1549860 request=982aeec67f52 start
+2026-12-15 17:33:41,396 INFO run=1549860 request=982aeec67f52 status=200 elapsed_ms=577
+2026-12-15 17:33:41,598 INFO run=1549860 request=84030f4c8272 start
+2026-12-15 17:33:41,716 INFO run=1549860 request=84030f4c8272 status=200 elapsed_ms=117
+2026-12-15 17:33:42,766 INFO run=1549860 stopped
+
+basalt-smoke-2dy45r2a/first.runtime.log
+2026-12-15 17:33:46,285 INFO run=1551510 starting context=8192
+2026-12-15 17:33:47,026 INFO run=1551510 loading backend=basalt arch=qwen4exp device=CUDA0
+2026-12-15 17:33:47,028 INFO run=1551510 memory-mapped experts requested_slots=5163
+2026-12-15 17:33:51,286 INFO run=1551510 loading elapsed_s=5
+2026-12-15 17:33:56,287 INFO run=1551510 loading elapsed_s=10
+2026-12-15 17:34:01,288 INFO run=1551510 loading elapsed_s=15
+2026-12-15 17:34:06,288 INFO run=1551510 loading elapsed_s=20
+2026-12-15 17:34:11,289 INFO run=1551510 loading elapsed_s=25
+2026-12-15 17:34:14,533 INFO run=1551510 ready port=43511
+2026-12-15 17:34:14,851 INFO run=1551510 request=483349db430d start
+2026-12-15 17:34:14,852 WARNING run=1551510 request=483349db430d status=400 elapsed_ms=1
+2026-12-15 17:34:14,853 INFO run=1551510 request=b03878e91dcb start
+2026-12-15 17:34:16,126 INFO run=1551510 request=b03878e91dcb status=200 elapsed_ms=1273
+2026-12-15 17:34:16,328 INFO run=1551510 request=2e69459447f7 start
+2026-12-15 17:34:16,619 INFO run=1551510 request=2e69459447f7 status=200 elapsed_ms=292
+2026-12-15 17:34:17,696 INFO run=1551510 stopped

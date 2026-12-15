@@ -1,0 +1,29 @@
+basalt-smoke-_q1frqze
+v0.7.3
+first ready
+first chat 4 stop
+first stream 4 stop
+v0.7.3
+restart ready
+restart chat 4 stop
+restart stream 4 stop
+v0.7.3
+fallback ready
+fallback chat 4 stop
+fallback stream 4 stop
+basalt-smoke-l9l0xz30
+v0.7.3
+first ready
+first chat 4 stop
+first stream 4 stop
+basalt-smoke-dqzf_iem
+v0.7.3
+first ready
+first chat 4 stop
+first stream 4 stop
+basalt-smoke-2dy45r2a
+v0.7.3
+first ready
+first chat 4 stop
+first stream 4 stop
+ALL_MODELS_OK
