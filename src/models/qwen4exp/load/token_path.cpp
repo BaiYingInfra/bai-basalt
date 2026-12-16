@@ -1,4 +1,5 @@
 #include "basalt/core/device_copy.hpp"
+#include "basalt/core/gpu_mem_info.hpp"
 #include "basalt/models/qwen4exp/shared_names.hpp"
 #include "basalt_version.h"
 #include "context.hpp"
@@ -37,6 +38,9 @@ int token_path(Context& context) {
     Drive drive;
     drive.d.src = srcp;
     drive.d.n_expert = g.n_expert;
+    if (srcp && o.mmap_experts && !o.resident_cpu_experts && o.peer_device < 0 &&
+        stages.empty() && basalt::core::current_device_unified_memory())
+        drive.d.advised_at.resize((size_t) g.n_layers * g.n_expert);
     // ---- THE HIT PATH.  Every one of these is required for `hits_ready()`, which is all-or-nothing on
     // purpose: a half-configured hit path would compute some experts twice and others not at all, and a token
     // built on that is wrong rather than refused.

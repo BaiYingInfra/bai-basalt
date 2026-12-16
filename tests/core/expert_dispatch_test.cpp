@@ -21,6 +21,8 @@ int fail(const char* what) {
 // Every blob is missing except (0, 3): the first window builds one job before its out-of-range id fails it,
 // the second fails at the first job.  Neither window reaches the pool.
 struct MissingSource : basalt::core::ExpertSource {
+    mutable int hints = 0;
+    void advise_cpu(int64_t, const int32_t*, int64_t n) const override { hints += (int) n; }
     const uint8_t* blob(int64_t layer, int64_t expert) override {
         static const uint8_t held[16] = {};
         return (layer == 0 && expert == 3) ? held : nullptr;
@@ -39,6 +41,29 @@ int main() {
     basalt::kernels::cpu::expert_layout_none(kLayers);
     std::vector<float> x(8, 0.5f), out(8, 0.0f);
     MissingSource src;
+
+    // A missing blob must still be looked up on every window. Only the
+    // optional hint is suppressed, by layer and expert, for 256 calls.
+    {
+        ExpertDispatch d;
+        d.n_expert = kNE;
+        d.src = &src;
+        d.advised_at.resize(kLayers * kNE);
+        const int32_t ids[] = {2, 2};
+        auto window = [&](int layer) {
+            d.failed = false;
+            d.layers = layer;
+            basalt::core::expert_pool_dispatch_multi(d, x.data(), ids, 2, 1, out.data());
+            return d.failed && d.fail_expert == 2 && job_of_clean(d);
+        };
+        for (int i = 0; i < 1024; ++i)
+            if (!window(i % 2) || src.hints != 2 * (i / 256) + std::min(2, i % 256 + 1))
+                return fail("per-layer hint expiration or missing blob");
+        d.advice_window = UINT32_MAX;
+        if (!window(0) || !window(1) || src.hints != 10) return fail("hint clock wrap");
+        d.advised_at.clear();
+        if (!window(0) || !window(0) || src.hints != 12) return fail("legacy per-window hints");
+    }
 
     // window 1: a valid id whose job is built, then an out-of-range one - the window fails mid-build.
     {

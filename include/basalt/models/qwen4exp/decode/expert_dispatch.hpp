@@ -4,6 +4,7 @@
 #include "basalt/core/expert_map.hpp"
 #include "basalt/core/expert_source.hpp"
 #include "basalt/kernels/cpu/pool.hpp"
+#include "basalt/kernels/cpu/native_expert.hpp"
 #include "basalt/models/qwen4exp/geometry.hpp"
 
 namespace basalt::core {
@@ -114,6 +115,9 @@ struct ExpertDispatch {
     bool fixed_costs = false;      ///< --reproducible: cpu_us_expert stays at its prior
     /// the blob copies (PCIe groups) the host planner sent over the bus for each layer of the last window (the link's rate is measured from them)
     std::vector<int32_t> fetch_groups;
+    std::vector<basalt::kernels::cpu::NativeFmt> formats;
+    std::vector<uint32_t> advised_at;
+    uint32_t advice_window = 0;
     int64_t pcie_experts = 0;      ///< distinct experts the GPU read over PCIe in verify windows
     /// routed (token, expert) entries the GPU computed from outside its cache in verify windows: read over PCIe
     /// (the PCIe share, kind 1) or on another GPU (kind 2).  In neither cache_hits nor cache_refused.

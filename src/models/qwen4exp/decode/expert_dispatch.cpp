@@ -42,12 +42,25 @@ namespace basalt::core {
 // Read-ahead for what the CPU tier may read from the file: every routed id that no GPU holds.
 static void advise_routed(ExpertDispatch& d, const int32_t* ids, int64_t n) {
     int32_t want[128];
+    // Hints are optional. Keep the actual read and placement unchanged.
+    if (!d.advised_at.empty() && ++d.advice_window == 0) {
+        std::fill(d.advised_at.begin(), d.advised_at.end(), 0);
+        ++d.advice_window;
+    }
     int64_t m = 0;
     for (int64_t i = 0; i < n && m < 128; ++i) {
         const int32_t e = ids[i];
         if (e < 0 || e >= d.n_expert) continue;
         if (d.host_res != nullptr && d.host_res[(size_t) d.layers * (size_t) d.n_expert + (size_t) e] >= 0) continue;
         if (d.peer != nullptr && d.peer->has(d.layers, e)) continue;
+        const size_t index = (size_t) d.layers * d.n_expert + e;
+        if (index < d.advised_at.size()) {
+            auto& last = d.advised_at[index];
+            if (last && d.advice_window - last < 256) continue;
+            last = d.advice_window;
+            want[m++] = e;
+            continue;
+        }
         bool seen = false;
         for (int64_t j = 0; j < m && !seen; ++j) seen = want[j] == e;
         if (!seen) want[m++] = e;
@@ -297,7 +310,8 @@ void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32
     const auto c2 = std::chrono::steady_clock::now();
     int njobs = 0;
     const bool per_exp = native && lay.has_per_expert(d.layers);
-    std::vector<NativeFmt> per_fmts;
+    auto& per_fmts = d.formats;
+    per_fmts.clear();
     if (per_exp) per_fmts.reserve((size_t) n);
     for (int64_t t = 0; t < n_tok; ++t)
         for (int64_t j = 0; j < k; ++j) {
