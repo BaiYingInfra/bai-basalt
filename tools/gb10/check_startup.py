@@ -13,8 +13,10 @@ clock = time.monotonic
 
 
 # Override only placement inside the test process. Keep the packaged service and HTTP entry.
-def launch_code(slots=4096, adapt=0, affinity=None):
+def launch_code(slots=4096, adapt=0, affinity=None, *, ple_ram=False):
     options = ["--mmap-experts", "--expert-cache", str(slots), "--adapt-every", str(adapt)]
+    if ple_ram:
+        options += ["--ple-io", "ram"]
     if affinity:
         options += ["--pool-affinity", affinity]
     return f"""
@@ -57,13 +59,13 @@ def command_for(start_code, launcher_args):
 
 
 def run(package, model, logfile, *, start_code=launch_code(), on_ready=None, after_chat=None,
-        launcher_args=(), env=None):
+        launcher_args=(), env=None, context=8192):
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         port = s.getsockname()[1]
     url = f"http://127.0.0.1:{port}"
     command = command_for(start_code, launcher_args)
-    args = [*command, "--model", str(model.resolve()), "--port", str(port), "--ctx-size", "8192"]
+    args = [*command, "--model", str(model.resolve()), "--port", str(port), "--ctx-size", str(context)]
     with logfile.open("x") as log:
         start = clock()
         proc = subprocess.Popen(args, cwd=package, stdout=log, stderr=log, env=env)

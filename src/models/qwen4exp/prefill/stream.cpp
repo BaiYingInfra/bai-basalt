@@ -10,7 +10,6 @@
 #include "basalt/log.hpp"
 #include "basalt/platform/system.hpp"
 #include <algorithm>
-#include <algorithm>
 #include <thread>
 #include <utility>
 #include <vector>

@@ -10,6 +10,7 @@
 #include <cstdlib>
 #include <numeric>
 #include <random>
+#include <type_traits>
 #include <vector>
 
 namespace {
@@ -29,7 +30,7 @@ struct Buffer {
         if constexpr (std::is_same_v<T, int32_t>) {
             std::iota(host.begin(), host.end(), 0);
             std::shuffle(host.begin(), host.end(), rng);
-        } else {
+        } else if constexpr (!std::is_same_v<T, uint8_t>) {
             for (auto& v : host) {
                 const float f = std::uniform_real_distribution<float>(-1.f, 1.f)(rng);
                 if constexpr (std::is_same_v<T, float>) v = f;
@@ -89,6 +90,38 @@ void compare(int n, int k, int t) {
         }
         cudaEventDestroy(begin);
         cudaEventDestroy(end);
+    }
+    // Also exercise the encoded activation paths used by real packs.
+    // Reuse bo from the reference combine, with identical residual and injection inputs.
+    Buffer<uint8_t> codes(t*d);
+    Buffer<float> xs(t);
+    for (bool fp8 : {false, true}) {
+        if (fp8 && n != 2048) continue;
+        auto encode = [&](bool fused) {
+            residual.reset();
+            inj.reset();
+            codes.reset();
+            xs.reset();
+            const auto* input = fused ? nullptr : bo.dev;
+            const auto* combine = fused ? &cb : nullptr;
+            if (fp8) {
+                hc_read_f8(residual.dev, input, inj.dev, norm.dev, wi.dev, 1e-6f, scale.dev,
+                           codes.dev, xs.dev, t, nullptr, combine);
+            } else {
+                hc_read(residual.dev, input, inj.dev, norm.dev, wi.dev, 1e-6f, scale.dev, nullptr,
+                        reinterpret_cast<int8_t*>(codes.dev), xs.dev, t, nullptr, combine);
+            }
+        };
+        encode(false);
+        const auto expected = codes.read();
+        const auto scales = xs.read();
+        encode(true);
+        if (expected != codes.read() || scales != xs.read() || r != residual.read()
+            || a != scale.read() || b != inj.read()) {
+            std::fprintf(stderr, "encoded mismatch n=%d k=%d t=%d fp8=%d\n", n, k, t, int(fp8));
+            std::exit(1);
+        }
+        std::printf(" %s=match", fp8 ? "fp8" : "int8");
     }
     std::puts("");
 }
