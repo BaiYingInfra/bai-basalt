@@ -185,6 +185,26 @@ class ServiceProperties(unittest.TestCase):
                     if floor is not None:
                         self.assertEqual(args[args.index("--kv-pool") + 1], str(floor))
 
+    def test_short_park_control_is_explicit_and_does_not_change_placement(self):
+        import ast
+        from tools.gb10.check_startup import launch_code
+
+        def options(code):
+            fn, = (node for node in ast.walk(ast.parse(code)) if isinstance(node, ast.Lambda))
+            return ast.literal_eval(fn.body)
+
+        for n in (2048, 4096):
+            for adapt in (0, 1):
+                for affinity in (None, "p-cores"):
+                    ordinary = options(launch_code(n, adapt, affinity))
+                    limited = options(launch_code(n, adapt, affinity, skip_short_park=True))
+                    key = "--conversation-cache-min-tokens"
+                    self.assertNotIn(key, ordinary)
+                    self.assertEqual(limited.count(key), 1)
+                    index = limited.index(key)
+                    self.assertEqual(limited[index + 1], "1024")
+                    self.assertEqual(limited[:index] + limited[index + 2:], ordinary)
+
     def test_experiment_flags_reach_both_launchers_exactly_once(self):
         from tools.gb10.check_startup import command_for, launch_code
         for code in (None, launch_code()):

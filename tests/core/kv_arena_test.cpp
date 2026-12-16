@@ -206,7 +206,9 @@ int main() {
         }
         if (res.free_bytes() != floor || !near(free_beside(), held)) return fail("the floor stays held with nothing backed");
         // the floor's pages again: they held 0x33, and read zero
-        if (!r.map(4 * kGrid, err) || !all(r.array(0), 4 * b1, 0) || !near(free_beside(), held)) return fail("a page taken again is zero", err);
+        if (!r.map(4 * kGrid, err)) return fail("remap the floor", err);
+        if (!all(r.array(0), 4 * b1, 0)) return fail("a page taken again is zero");
+        if (!near(free_beside(), held)) return fail("free VRAM moved when reusing floor pages");
     }
     std::puts("kv arena: whole pages backed and zeroed on demand, given back past the cut, addresses fixed, mappings "
               "on a grid, a floor's pages kept");

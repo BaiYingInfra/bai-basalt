@@ -17,6 +17,7 @@ def main():
         parser.add_argument(field, type=Path)
     parser.add_argument("--spec", type=int, default=0, choices=(0, 4))
     parser.add_argument("--adaptive", action="store_true", help="allow expert swaps (off for fixed-placement comparisons)")
+    parser.add_argument("--skip-short-park", action="store_true", help="both arms skip saving sessions below 1024 tokens")
     parser.add_argument("--baseline-floor", type=int, default=0)
     parser.add_argument("--floor", type=int, default=8192)
     parser.add_argument("--order", choices=("ABBA", "AB", "B"), default="ABBA")
@@ -43,7 +44,8 @@ def main():
         flags = ["--spec", str(args.spec)]
         if floor:
             flags.extend(["--kv-pool", str(floor)])
-        code = launch_code(4096, int(args.adaptive), "p-cores")
+        code = launch_code(4096, int(args.adaptive), "p-cores", skip_short_park=args.skip_short_park)
+        row["park_min_tokens"] = 1024 if args.skip_short_park else 0
         before = counters()
 
         def request(url):
@@ -70,6 +72,8 @@ def main():
         row["growth"] = re.findall(r"elastic KV: (\d+) cells backed \(\+([\d.]+) MiB\).*? in ([\d.]+) ms", lines)
         row["park"] = re.findall(r"outgoing conversation of (\d+) tokens went to RAM \(([\d.]+) MiB\) in ([\d.]+) ms", lines)
         row["trims"] = re.findall(r"elastic KV: (\d+) -> (\d+) cells backed.*? in ([\d.]+) ms", lines)
+        if args.skip_short_park and "went to RAM" in text:
+            raise RuntimeError("unexpected short conversation transfer")
         if not row["growth"]:
             raise RuntimeError("no long prompt KV evidence")
         print(json.dumps(row), flush=True)

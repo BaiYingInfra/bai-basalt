@@ -12,11 +12,13 @@ import urllib.request
 clock = time.monotonic
 
 
-# Override only placement inside the test process. Keep the packaged service and HTTP entry.
-def launch_code(slots=4096, adapt=0, affinity=None, *, ple_ram=False):
+# Override native options only inside the test process. Keep the packaged service and HTTP entry.
+def launch_code(slots=4096, adapt=0, affinity=None, *, ple_ram=False, skip_short_park=False):
     options = ["--mmap-experts", "--expert-cache", str(slots), "--adapt-every", str(adapt)]
     if ple_ram:
         options += ["--ple-io", "ram"]
+    if skip_short_park:
+        options += ["--conversation-cache-min-tokens", "1024"]
     if affinity:
         options += ["--pool-affinity", affinity]
     return f"""
