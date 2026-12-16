@@ -38,6 +38,18 @@ void conversation_cache_slot_cases(const std::vector<int64_t>& a, const std::vec
               off.slot_bytes() == 0 && off.evictions() == evictions + 1, "release the previous park before a new capture");
         check(!off.drop_untiered_park() && off.evictions() == evictions + 1, "no previous park to drop twice");
     }
+    {
+        ConversationCache off(0, 1);
+        for (int i = 1; i <= 512; ++i) {
+            check(off.drop_untiered_park() == (i > 1) && !off.bytes(), "replace only the last untiered image");
+            auto saved = kv_image({i, 2, 3}, 1 + i * 53 % 8192);
+            const auto bytes = saved.bytes();
+            off.put_slot(std::move(saved), 1);
+            const auto match = off.best(std::vector<int32_t>{i, 2, 3, 4}, {}, true);
+            check(match.tokens == 3 && off.slot_size() == 1 && off.bytes() == bytes, "new image is retrievable");
+            check(!off.best(std::vector<int32_t>{i-1, 2, 3, 4}, {}, true).tokens, "old image cannot be restored");
+        }
+    }
     {   // beside a budget: the idle slots' conversations neither count against it nor leave for it
         const size_t one = image({1, 2, 3}).bytes();
         ConversationCache cache(one, 1);
