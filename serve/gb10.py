@@ -134,11 +134,13 @@ def expert_options(kv, packed_bytes, available, slot_limit=None):
     return ["--mmap-experts", "--expert-cache", str(slots)]
 
 
-def load(path, context, slot_limit=None):
+def load(path, context, slot_limit=None, gguf_batch=None):
     kv = GGUFFile(path).metadata
     arch = kv.get("general.architecture")
     if arch not in ("qwen4exp", "minicpm5_moe", "qwen35moe"):
         raise ValueError("unsupported GGUF architecture or non-leading shard")
+    if gguf_batch is not None and arch == "qwen4exp":
+        raise ValueError("--gguf-batch-size requires the libllama CUDA backend")
     if slot_limit is not None:
         if arch != "qwen4exp":
             raise ValueError("--expert-slot-limit requires the native qwen4exp backend")
@@ -164,7 +166,7 @@ def load(path, context, slot_limit=None):
                                              "--max-context", str(context), *options], env=env)
     else:
         LOG.info("loading backend=libllama-cuda arch=%s device=CUDA0", arch)
-        engine = GgufEngine(path, context)
+        engine = GgufEngine(path, context, gguf_batch or 512)
     return Service(engine, tokenizer, renderer, model_name="bai-basalt", dialect=dialect,
                    grammar=False, grammar_engine=False)
 
@@ -177,6 +179,8 @@ def main():
     ap.add_argument("--ctx-size", type=int, default=8192)
     ap.add_argument("--expert-slot-limit", type=int,
                     help="map qwen4exp experts and cap requested largest-blob slots within the shared memory budget")
+    ap.add_argument("--gguf-batch-size", type=int, choices=(512, 1024, 2048),
+                    help="prefill chunk size for the libllama CUDA adapter")
     a = ap.parse_args()
     if a.check:
         library()
@@ -188,7 +192,7 @@ def main():
     stop = threading.Event()
     LOG.info("starting context=%d", a.ctx_size)
     with loading():
-        service = load(a.model.resolve(strict=True), a.ctx_size, a.expert_slot_limit)
+        service = load(a.model.resolve(strict=True), a.ctx_size, a.expert_slot_limit, a.gguf_batch_size)
     service.audit = audit
     router = Router([service])
     try:

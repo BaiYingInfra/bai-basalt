@@ -13,7 +13,7 @@ from serve.prompt import PromptText
 def library():
     lib = C.CDLL(str(Path(__file__).resolve().parents[2] / "bin/libbasalt_gguf.so"))
     ptr, i, f = C.c_void_p, C.c_int, C.c_float
-    lib.gguf_open.argtypes = [C.c_char_p, C.c_uint32]
+    lib.gguf_open.argtypes = [C.c_char_p, C.c_uint32, C.c_uint32]
     lib.gguf_open.restype = ptr
     lib.gguf_close.argtypes = [ptr]
     lib.gguf_close.restype = None
@@ -27,11 +27,14 @@ def library():
 class GgufEngine:
     batch = 0
 
-    def __init__(self, path, context):
+    def __init__(self, path, context, batch_size=512):
+        if batch_size not in (512, 1024, 2048):
+            raise ValueError("invalid GGUF prefill batch size")
+        self.prefill_batch = min(batch_size, context)
         self.model_path, self.max_context = str(path), context
         self.last, self.info = {}, {"backend": "libllama-cuda"}
         self.lib = library()
-        self.handle = self.lib.gguf_open(os.fsencode(path), context)
+        self.handle = self.lib.gguf_open(os.fsencode(path), context, self.prefill_batch)
         if not self.handle:
             raise EngineStartError("GGUF CUDA model or context initialization failed")
 
@@ -65,10 +68,11 @@ class GgufEngine:
 
         count, first = 0, None
         try:
-            for offset in range(0, len(ids), 512):
+            batch = self.prefill_batch
+            for offset in range(0, len(ids), batch):
                 if cancel.is_set():
                     return
-                token = step(ids[offset:offset + 512], offset + 512 >= len(ids))
+                token = step(ids[offset:offset + batch], offset + batch >= len(ids))
             first = time.monotonic()
             while count < max_new and not cancel.is_set():
                 count += 1

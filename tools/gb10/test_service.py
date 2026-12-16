@@ -102,6 +102,36 @@ class ServiceProperties(unittest.TestCase):
         engine.close()
         lib.gguf_close.assert_called_once()
 
+    def test_gguf_prefill_batches_preserve_tokens_and_only_sample_last_chunk(self):
+        for batch in [512, 1024, 2048]:
+            for context in [512, 768, 1024, 8192]:
+                lib = Mock()
+                lib.gguf_step.return_value = 17
+                with patch("serve.engine.gguf.library", return_value=lib):
+                    engine = GgufEngine("model", context, batch)
+                width = min(batch, context)
+                lib.gguf_open.assert_called_once_with(b"model", context, width)
+                for n in [1, width - 1, width, width + 1, 2 * width, context - 2]:
+                    if n + 2 > context:
+                        continue
+                    lib.reset_mock()
+                    ids = list(range(n))
+                    self.assertEqual(list(engine.generate(ids, 2, {}, threading.Event())), [17, 17])
+                    chunks = [c.args for c in lib.gguf_step.call_args_list]
+                    self.assertEqual([i for c in chunks for i in c[1]], ids + [17])
+                    self.assertTrue(all(0 < c[2] <= width for c in chunks))
+                    self.assertEqual([c[3] for c in chunks], [False] * ((n-1) // width) + [True, True])
+                engine.close()
+
+    def test_batch_option_rejects_invalid_sizes_and_native_backend(self):
+        for size in [-1, 0, 513, 2049]:
+            with self.assertRaisesRegex(ValueError, "batch size"):
+                GgufEngine("model", 8192, size)
+        with patch("serve.gb10.GGUFFile") as gguf:
+            gguf.return_value.metadata = {"general.architecture": "qwen4exp"}
+            with self.assertRaisesRegex(ValueError, "libllama"):
+                load("model", 8192, gguf_batch=2048)
+
     def test_dialects_and_end_tokens(self):
         self.assertEqual(dialect_for("qwen4exp", protocol="qwen4").name, "qwen4")
         for arch in ("qwen4exp", "qwen35moe", "minicpm5_moe"):
