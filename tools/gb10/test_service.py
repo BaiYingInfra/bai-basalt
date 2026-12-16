@@ -154,6 +154,14 @@ class ServiceProperties(unittest.TestCase):
                 if mode == "p-cores":
                     self.assertEqual(args[-2:], ["--pool-affinity", mode])
 
+    def test_experiment_flags_reach_both_launchers_exactly_once(self):
+        from tools.gb10.check_startup import command_for, launch_code
+        for code in (None, launch_code()):
+            for flags in ([], ["--spec", "4"], ["--gguf-batch-size", "512"]):
+                cmd = command_for(code, flags)
+                base = ["./bai-basalt"] if code is None else ["./python/bin/python3", "-IBu", "-c", code]
+                self.assertEqual(cmd, base + flags)
+
     def test_decode_pipeline_stops_at_budget_or_cancellation(self):
         lib = Mock()
         lib.gguf_step.return_value = 7

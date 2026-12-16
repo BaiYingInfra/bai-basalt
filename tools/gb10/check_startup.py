@@ -51,14 +51,18 @@ def chat(url, prompt):
     return answer, first, round(first - sent, 3)
 
 
+def command_for(start_code, launcher_args):
+    command = ["./bai-basalt"] if start_code is None else ["./python/bin/python3", "-IBu", "-c", start_code]
+    return [*command, *launcher_args]
+
+
 def run(package, model, logfile, *, start_code=launch_code(), on_ready=None, after_chat=None,
         launcher_args=(), env=None):
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         port = s.getsockname()[1]
     url = f"http://127.0.0.1:{port}"
-    command = (["./bai-basalt", *launcher_args] if start_code is None else
-               ["./python/bin/python3", "-IBu", "-c", start_code])
+    command = command_for(start_code, launcher_args)
     args = [*command, "--model", str(model.resolve()), "--port", str(port), "--ctx-size", "8192"]
     with logfile.open("x") as log:
         start = clock()
