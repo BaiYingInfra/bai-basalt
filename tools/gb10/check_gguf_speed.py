@@ -2,6 +2,7 @@
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 import sys
 
@@ -16,6 +17,7 @@ def main():
     ap.add_argument("--batch", type=int, default=2048)
     ap.add_argument("--records", type=int, default=128)
     ap.add_argument("--order", choices=("AB", "ABBA"), default="ABBA")
+    ap.add_argument("--cuda-graph", action="store_true", help="compare libllama multi-stream scheduling in one graph")
     args = ap.parse_args()
     sys.path.insert(0, str(args.bench_dir.resolve()))
     args.output.mkdir(parents=True, exist_ok=False)
@@ -25,8 +27,14 @@ def main():
         flags = [] if arm == "A" else ["--gguf-batch-size", str(batch)]
         row = dict(model=args.model.name, arm=arm, trial=n, batch=batch,
                    bridge=hashlib.sha256((pkg / "bin/libbasalt_gguf.so").read_bytes()).hexdigest())
+        env = None
+        if args.cuda_graph:
+            env = os.environ.copy()
+            row["graph"] = {"GGML_CUDA_GRAPH_OPT": str(int(arm == "B")),
+                            "GGML_CUDA_GRAPH_CHUNK_SIZE": "0" if arm == "B" else "512"}
+            env.update(row["graph"])
         row.update(run(pkg, args.model, args.output / f"{n}{arm}.log", start_code=None,
-                       launcher_args=flags, after_chat=lambda url: row.update(decode=decode(url, args.records))))
+                       env=env, launcher_args=flags, after_chat=lambda url: row.update(decode=decode(url, args.records))))
         print(json.dumps(row), flush=True)
 
 

@@ -69,12 +69,15 @@ def main():
     change.add_argument("--adaptive", action="store_true")
     change.add_argument("--p-cores", action="store_true")
     ap.add_argument("--order", choices=("AB", "ABBA"), default="ABBA")
+    ap.add_argument("--cadence", type=int, help="candidate decode windows between expert re-rankings")
     ap.add_argument("--spec", type=int, choices=range(2, 9), help="candidate embedded MTP window")
     ap.add_argument("--fixed-pool", action="store_true", help="use adaptive p-cores in both candidate runs")
     ap.add_argument("--cold-pack", type=Path)
     ap.add_argument("--bench-dir", type=Path)
     ap.add_argument("--records", type=int, default=8)
     args = ap.parse_args()
+    if args.cadence is not None and (not args.fixed_pool or args.cadence < 1 or args.spec):
+        ap.error("--cadence requires a fixed pool, a positive interval and speculation off")
     if args.spec and not args.fixed_pool:
         ap.error("--spec requires --fixed-pool")
     if args.fixed_pool and not args.candidate:
@@ -92,6 +95,8 @@ def main():
         package = packages[arm]
         binary = binaries[package]
         adapt = int(args.fixed_pool or args.p_cores or (args.adaptive and arm == "B"))
+        if args.cadence and arm == "B":
+            adapt = args.cadence
         count = 4096 if arm == "A" else args.slots
         log = args.output / f"{i}{arm}.log"
         if args.cold_pack:
