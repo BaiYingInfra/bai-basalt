@@ -175,8 +175,8 @@ def load(path, context, slot_limit=None, gguf_batch=None, pool_affinity=None, sp
         ProcessEngine.stderr_sink = summarize
         packed = pack(path, mtp=bool(spec))
         options = expert_options(kv, packed.stat().st_size, psutil.virtual_memory().available, slot_limit)
-        if options:
-            LOG.info("memory-mapped experts requested_slots=%s", options[-1])
+        if "--expert-cache" in options:
+            LOG.info("memory-mapped experts requested_slots=%s", options[options.index("--expert-cache") + 1])
         # Omitting the native flag preserves its adaptive worker calibration.
         # The explicit p-cores mode sizes the pool, it does not pin OS threads.
         if spec:

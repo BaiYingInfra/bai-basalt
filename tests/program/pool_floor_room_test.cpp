@@ -133,6 +133,27 @@ int main() {
             check(basalt::core::kv_floor_refusal(n, card).empty() && !basalt::core::kv_floor_refusal(n + 1, card).empty(),
                   "the count starts, the next is refused");
         }
+    // An existing floor may cover one short decode run, never fresh allocations.
+    for (const int64_t limit : {512, 8192, 262144}) {
+        for (const int64_t page : {64, 128, 256, 512}) {
+            for (int64_t need = 1; need <= limit; need += 31) {
+                for (const int spare : {0, 1, 512, 1024, 4096}) {
+                    const int64_t normal = std::min(limit, need + spare);
+                    const auto growth = [page](int64_t cells) -> uint64_t {
+                        return (uint64_t) ((cells + page - 1) / page * kG);
+                    };
+                    const int64_t target = std::min(limit, need + kv_grow_cells(1) / 4);
+                    const int64_t cost = (int64_t) growth(target);
+                    for (const int64_t room : {int64_t{0}, cost - 1, cost, cost + 1}) {
+                        const auto chosen = funded_slot_cells(normal, need, limit, room, growth);
+                        check(chosen >= normal && chosen <= limit, "normal growth and context bound");
+                        check(chosen == normal || growth(chosen) <= (uint64_t) room, "no fresh pages");
+                        check(chosen == (room >= cost ? std::max(normal, target) : normal), "floor boundary");
+                    }
+                }
+            }
+        }
+    }
     // the pool's headroom for the batch windows' graphs: only beside slots that run batch kernels
     check(pool_graph_headroom(true, true) == kGraphHeadroom && pool_graph_headroom(false, true) == 0 && pool_graph_headroom(true, false) == 0,
           "the graph headroom stands beside batch slots alone");

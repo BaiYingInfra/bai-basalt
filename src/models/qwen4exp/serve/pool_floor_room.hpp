@@ -30,10 +30,13 @@ inline int64_t kv_grow_cells(int batch) { return batch > 0 ? 4096 : 16384; }
 // A lone slot that just fits its prompt otherwise maps again in the first
 // decode windows. Use at most one small growth step of already-held pages.
 // Never make a request require fresh VRAM, even at a granularity boundary.
+inline int64_t floor_lookahead(int64_t need, int64_t limit) {
+    return need + std::min(kv_grow_cells(1) / 4, limit - need);
+}
+
 template<class Growth>
 inline int64_t funded_slot_cells(int64_t normal, int64_t need, int64_t limit, int64_t free_bytes, Growth growth) {
-    const int64_t ahead = std::min(kv_grow_cells(1) / 4, limit - need);
-    const int64_t target = need + ahead;
+    const int64_t target = floor_lookahead(need, limit);
     if (target <= normal || free_bytes <= 0 || growth(target) > (uint64_t) free_bytes) return normal;
     return target;
 }

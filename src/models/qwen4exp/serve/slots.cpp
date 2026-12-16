@@ -77,6 +77,13 @@ int64_t Engine::cells_needed(const basalt::core::SessionState& u, int64_t positi
     return cells_for_positions(positions, u.max_cells, basalt::kernels::kVerifySegMaxT);   // a slot's window
 }
 
+// A split or a pool shared by multiple slots needs its idle pages for
+// other readers. The fixed reproducible policy keeps its original cuts.
+static bool private_floor(const Options& o, bool split) {
+    return o.batch == 1 && o.kv_floor && !o.reproducible && !split && o.peer_device < 0 &&
+           basalt::core::current_device_integrated();
+}
+
 // The cells a slot backs for `positions`. A pool slot backs what it needs and as many again as it holds, at least a quarter
 // of kKvGrowCells and at most kKvGrowCells more, so a conversation that grows maps its cells a few times (each map waits for
 // the work in flight and moves experts) while a short one holds little of the expert cache; the solo session takes
@@ -87,8 +94,7 @@ int64_t Engine::slot_cells(const basalt::core::SessionState& u, int64_t position
     const int64_t grown = std::min<int64_t>(std::max<int64_t>(2 * held, kKvGrowCells / 4), positions + kKvGrowCells);
     const int64_t need = cells_needed(u, positions);
     const int64_t normal = std::min<int64_t>(std::max<int64_t>(need, grown), u.max_cells);
-    if (o.batch != 1 || !o.kv_floor || o.reproducible || !stages.empty() || o.peer_device >= 0 ||
-        !basalt::core::current_device_integrated()) return normal;
+    if (!private_floor(o, !stages.empty())) return normal;
     return funded_slot_cells(normal, need, u.max_cells, pool_floor_free(0),
                              [&](int64_t c) { return basalt::core::session_kv_grow_bytes(u, c); });
 }
@@ -154,7 +160,12 @@ void Engine::slot_kv_trim(int b, int64_t positions) {
     for (int k = 0; k <= (int) stages.size(); ++k) {
         e.clear();
         basalt::core::SessionState& u = stage_state((size_t) k, b);
-        const int64_t keep = positions <= 0 ? 0 : o.batch > 0 ? cells_needed(u, positions) : positions + kKvGrowCells;
+        int64_t keep = positions <= 0 ? 0 : o.batch > 0 ? cells_needed(u, positions) : positions + kKvGrowCells;
+        // release_room trims immediately after admission. Keep the same
+        // lookahead only when returning pages cannot free device memory.
+        // Parking (positions == 0) and above-floor trims still release as before.
+        if (positions > 0 && private_floor(o, !stages.empty()) && !park_frees_vram(k))
+            keep = floor_lookahead(keep, u.max_cells);
         if (!kv_release_side(kv_side(k), u, keep, e, false, positions <= 0 && b > 0)) {
             // the string carries its own "elastic KV: " prefix when it has one; errors that never had it - an
             // "expert loan residency:" refusal, say - keep the wrapper's context

@@ -156,6 +156,35 @@ class ServiceProperties(unittest.TestCase):
                 if mode == "p-cores":
                     self.assertEqual(args[-2:], ["--pool-affinity", mode])
 
+    def test_kv_pool_boundary_before_conversion(self):
+        with patch("serve.gb10.GGUFFile") as gguf, patch("serve.gb10.pack") as pack:
+            for arch in ("qwen4exp", "minicpm5_moe", "qwen35moe"):
+                gguf.return_value.metadata = {"general.architecture": arch}
+                for context in (512, 8192, 262144):
+                    for floor in (-1, 0, 1, context, context + 1):
+                        if arch == "qwen4exp" and 1 <= floor <= context:
+                            continue
+                        with self.assertRaisesRegex(ValueError, "kv-pool"):
+                            load("model", context, kv_pool=floor)
+            pack.assert_not_called()
+
+    def test_native_floor_does_not_change_reported_expert_slots(self):
+        with patch("serve.gb10.GGUFFile") as gguf, patch("serve.gb10.pack"), \
+                patch("serve.gb10.Tokenizer"), patch("serve.gb10.dialect_for"), \
+                patch("serve.gb10.chat_protocol"), patch("serve.gb10.ProcessEngine") as proc, \
+                patch("serve.gb10.Service"), patch("serve.gb10.expert_options") as placement:
+            gguf.return_value.metadata = {"general.architecture": "qwen4exp", "tokenizer.chat_template": ""}
+            for floor in (None, 1, 8192):
+                for trailing in ([], ["--adapt-every", "1"], ["--pool-affinity", "p-cores"]):
+                    placement.return_value = ["--mmap-experts", "--expert-cache", "4096", *trailing]
+                    with self.assertLogs("basalt", "INFO") as logs:
+                        load("model", 8192, kv_pool=floor)
+                    self.assertIn("requested_slots=4096", logs.output[-1])
+                    args = proc.call_args.args[1]
+                    self.assertEqual(args.count("--kv-pool"), int(floor is not None))
+                    if floor is not None:
+                        self.assertEqual(args[args.index("--kv-pool") + 1], str(floor))
+
     def test_experiment_flags_reach_both_launchers_exactly_once(self):
         from tools.gb10.check_startup import command_for, launch_code
         for code in (None, launch_code()):
