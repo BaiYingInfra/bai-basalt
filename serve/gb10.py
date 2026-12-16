@@ -141,7 +141,7 @@ def expert_options(kv, packed_bytes, available, slot_limit=None):
     return ["--mmap-experts", "--expert-cache", str(slots)]
 
 
-def load(path, context, slot_limit=None, gguf_batch=None, pool_affinity=None, spec=0):
+def load(path, context, slot_limit=None, gguf_batch=None, pool_affinity=None, spec=0, pipeline=False):
     kv = GGUFFile(path).metadata
     arch = kv.get("general.architecture")
     if arch not in ("qwen4exp", "minicpm5_moe", "qwen35moe"):
@@ -150,6 +150,8 @@ def load(path, context, slot_limit=None, gguf_batch=None, pool_affinity=None, sp
         raise ValueError("--spec requires one embedded qwen4exp next-n layer and a 2..8 token window")
     if pool_affinity is not None and arch != "qwen4exp":
         raise ValueError("--pool-affinity requires the native qwen4exp backend")
+    if pipeline and arch == "qwen4exp":
+        raise ValueError("--gguf-pipeline requires the libllama CUDA backend")
     if gguf_batch is not None and arch == "qwen4exp":
         raise ValueError("--gguf-batch-size requires the libllama CUDA backend")
     if slot_limit is not None:
@@ -183,7 +185,7 @@ def load(path, context, slot_limit=None, gguf_batch=None, pool_affinity=None, sp
                                              "--max-context", str(context), *options], env=env)
     else:
         LOG.info("loading backend=libllama-cuda arch=%s device=CUDA0", arch)
-        engine = GgufEngine(path, context, 512 if gguf_batch is None else gguf_batch)
+        engine = GgufEngine(path, context, 512 if gguf_batch is None else gguf_batch, pipeline=pipeline)
     return Service(engine, tokenizer, renderer, model_name="bai-basalt", dialect=dialect,
                    grammar=False, grammar_engine=False)
 
@@ -200,6 +202,7 @@ def main():
                     help="verification window for an embedded qwen4exp next-n drafter (default off)")
     ap.add_argument("--pool-affinity", choices=("auto", "p-cores"),
                     help="size the native CPU expert pool automatically or from performance cores")
+    ap.add_argument("--gguf-pipeline", action="store_true", help=argparse.SUPPRESS)
     ap.add_argument("--gguf-batch-size", type=int, choices=(512, 1024, 2048),
                     help="prefill chunk size for the libllama CUDA adapter")
     a = ap.parse_args()
@@ -213,7 +216,7 @@ def main():
     stop = threading.Event()
     LOG.info("starting context=%d", a.ctx_size)
     with loading():
-        service = load(a.model.resolve(strict=True), a.ctx_size, a.expert_slot_limit, a.gguf_batch_size, a.pool_affinity, a.spec)
+        service = load(a.model.resolve(strict=True), a.ctx_size, a.expert_slot_limit, a.gguf_batch_size, a.pool_affinity, a.spec, a.gguf_pipeline)
     service.audit = audit
     router = Router([service])
     try:

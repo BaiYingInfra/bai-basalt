@@ -94,7 +94,7 @@ class ServiceProperties(unittest.TestCase):
             self.assertTrue(all(1 <= c.args[2] <= 512 for c in calls))
             self.assertEqual([i for c in calls for i in c.args[1]], prompt)
             self.assertEqual(sum(c.args[-1] for c in calls), 1)
-            self.assertEqual([c.args[1:] for c in lib.gguf_decode.call_args_list], [(42, True), (42, False)])
+            self.assertEqual([c.args[1:] for c in lib.gguf_decode.call_args_list], [(42, False), (42, False)])
         with self.assertRaises(EngineError):
             list(engine.generate(prompt, 4, {}, cancel))
         cancel.set()
@@ -135,6 +135,8 @@ class ServiceProperties(unittest.TestCase):
             gguf.return_value.metadata = {"general.architecture": "qwen4exp"}
             with self.assertRaisesRegex(ValueError, "libllama"):
                 load("model", 8192, gguf_batch=2048)
+            with self.assertRaisesRegex(ValueError, "libllama"):
+                load("model", 8192, pipeline=True)
 
     def test_native_pool_setting_preserves_placement_and_auto_calibration(self):
         with patch("serve.gb10.GGUFFile") as gguf, patch("serve.gb10.pack") as pack, \
@@ -167,7 +169,7 @@ class ServiceProperties(unittest.TestCase):
         lib.gguf_step.return_value = 7
         lib.gguf_decode.side_effect = lambda handle, token, more: token + 1
         with patch("serve.engine.gguf.library", return_value=lib):
-            engine = GgufEngine("model", 512)
+            engine = GgufEngine("model", 512, pipeline=True)
         for budget in (1, 2, 3, 17):
             for stop in range(1, budget + 1):
                 lib.reset_mock()

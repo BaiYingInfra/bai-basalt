@@ -29,9 +29,10 @@ def library():
 class GgufEngine:
     batch = 0
 
-    def __init__(self, path, context, batch_size=512):
+    def __init__(self, path, context, batch_size=512, *, pipeline=False):
         if batch_size not in (512, 1024, 2048):
             raise ValueError("invalid GGUF prefill batch size")
+        self.pipeline = pipeline
         self.prefill_batch = min(batch_size, context)
         self.model_path, self.max_context = str(path), context
         self.last, self.info = {}, {"backend": "libllama-cuda"}
@@ -80,7 +81,7 @@ class GgufEngine:
                 count += 1
                 yield token
                 if count < max_new and not cancel.is_set():
-                    token = self.lib.gguf_decode(self.handle, token, count + 1 < max_new)
+                    token = self.lib.gguf_decode(self.handle, token, self.pipeline and count + 1 < max_new)
                     if token < 0:
                         raise EngineError("GGUF decode failed")
         finally:
