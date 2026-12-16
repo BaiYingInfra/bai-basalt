@@ -9,15 +9,18 @@ import subprocess
 import time
 import urllib.request
 
+clock = time.monotonic
+
+
 # Override only placement inside the test process. Keep the packaged service and HTTP entry.
-START = """
+def launch_code(slots=4096, adapt=0):
+    return f"""
 import sys
 sys.path.insert(0, ".")
 import serve.gb10 as app
-app.expert_options = lambda *_: ["--mmap-experts", "--expert-cache", "4096", "--adapt-every", "0"]
+app.expert_options = lambda *_: ["--mmap-experts", "--expert-cache", "{slots}", "--adapt-every", "{adapt}"]
 app.main()
 """
-clock = time.monotonic
 
 
 def chat(url, prompt):
@@ -45,12 +48,12 @@ def chat(url, prompt):
     return answer, first, round(first - sent, 3)
 
 
-def run(package, model, logfile):
+def run(package, model, logfile, *, start_code=launch_code(), on_ready=None, after_chat=None):
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         port = s.getsockname()[1]
     url = f"http://127.0.0.1:{port}"
-    args = ["./python/bin/python3", "-IBu", "-c", START, "--model", str(model.resolve()),
+    args = ["./python/bin/python3", "-IBu", "-c", start_code, "--model", str(model.resolve()),
             "--port", str(port), "--ctx-size", "8192"]
     with logfile.open("x") as log:
         start = clock()
@@ -66,10 +69,14 @@ def run(package, model, logfile):
             else:
                 raise RuntimeError(f"startup failed, see {logfile}")
             ready = clock()
+            if on_ready:
+                on_ready(proc)
             answer, first, ttft = chat(url, "What is 2 plus 2? Answer in one digit.")
             longer, _, second = chat(url, "Green. " * 320 + "What is 8 minus 3? Answer in one digit.")
             if [answer.strip(), longer.strip()] != ["4", "5"]:
                 raise RuntimeError((answer, longer))
+            if after_chat:
+                after_chat(url)
         finally:
             proc.terminate()
             proc.wait(timeout=45)
