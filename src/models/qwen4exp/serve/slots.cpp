@@ -1,6 +1,7 @@
 // src/models/qwen4exp/serve/slots.cpp - what a slot's session asks of the engine: its state, cells, running state, prompt
 // reads and the facts the shared server reports.
 #include "basalt/core/device_copy.hpp"
+#include "basalt/core/gpu_mem_info.hpp"
 #include "basalt/models/qwen4exp/decode/conversation_snapshot.hpp"
 #include "basalt/models/qwen4exp/serve/kv_line.hpp"
 #include "basalt/models/qwen4exp/shared_names.hpp"
@@ -84,7 +85,12 @@ int64_t Engine::slot_cells(const basalt::core::SessionState& u, int64_t position
     if (o.batch <= 0) return std::min<int64_t>(positions + kKvGrowCells, u.max_cells);
     const int64_t held = basalt::core::session_kv_cells(u);
     const int64_t grown = std::min<int64_t>(std::max<int64_t>(2 * held, kKvGrowCells / 4), positions + kKvGrowCells);
-    return std::min<int64_t>(std::max<int64_t>(cells_needed(u, positions), grown), u.max_cells);
+    const int64_t need = cells_needed(u, positions);
+    const int64_t normal = std::min<int64_t>(std::max<int64_t>(need, grown), u.max_cells);
+    if (o.batch != 1 || !o.kv_floor || o.reproducible || !stages.empty() || o.peer_device >= 0 ||
+        !basalt::core::current_device_integrated()) return normal;
+    return funded_slot_cells(normal, need, u.max_cells, pool_floor_free(0),
+                             [&](int64_t c) { return basalt::core::session_kv_grow_bytes(u, c); });
 }
 
 Result Engine::slot_kv_back(int b, int64_t positions) {

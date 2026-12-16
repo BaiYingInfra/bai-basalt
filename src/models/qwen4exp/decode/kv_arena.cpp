@@ -118,7 +118,7 @@ uint64_t KvArena::grow_bytes(int64_t cells) const {
 }
 
 bool KvArena::map(int64_t cells, std::string& err) {
-    bool any = false;
+    bool needs_fence = false;
     for (Array& a : arrays_) {
         const uint64_t want = need(a, cells);
         for (uint64_t at = a.mapped(); at < want; at = a.mapped()) {
@@ -151,12 +151,14 @@ bool KvArena::map(int64_t cells, std::string& err) {
                 err = std::string("zeroing new KV pages failed: ") + cudaGetErrorString(cudaGetLastError());
                 return false;
             }
-            any = true;
+            // ElasticArray::ensure waits for clear_extent's stream, including on
+            // reservoir reuse. A VMM extent with no host payload is ready now.
+            needs_fence |= flat_ || have > 0;
         }
     }
     recount();
-    // the zeroing is ordered before work on any stream that follows
-    if (any && cudaDeviceSynchronize() != cudaSuccess) {
+    // Flat arrays and host table copies retain the original completion fence.
+    if (needs_fence && cudaDeviceSynchronize() != cudaSuccess) {
         err = std::string("zeroing new KV pages failed: ") + cudaGetErrorString(cudaGetLastError());
         return false;
     }

@@ -141,11 +141,13 @@ def expert_options(kv, packed_bytes, available, slot_limit=None):
     return ["--mmap-experts", "--expert-cache", str(slots)]
 
 
-def load(path, context, slot_limit=None, gguf_batch=None, pool_affinity=None, spec=0, pipeline=False):
+def load(path, context, slot_limit=None, gguf_batch=None, pool_affinity=None, spec=0, pipeline=False, kv_pool=None):
     kv = GGUFFile(path).metadata
     arch = kv.get("general.architecture")
     if arch not in ("qwen4exp", "minicpm5_moe", "qwen35moe"):
         raise ValueError("unsupported GGUF architecture or non-leading shard")
+    if kv_pool is not None and (arch != "qwen4exp" or not 1 <= kv_pool <= context):
+        raise ValueError("--kv-pool requires qwen4exp and a token count within the context")
     if spec and (arch != "qwen4exp" or kv.get("qwen4exp.nextn_predict_layers") != 1 or spec not in range(2, 9)):
         raise ValueError("--spec requires one embedded qwen4exp next-n layer and a 2..8 token window")
     if pool_affinity is not None and arch != "qwen4exp":
@@ -179,6 +181,8 @@ def load(path, context, slot_limit=None, gguf_batch=None, pool_affinity=None, sp
         # The explicit p-cores mode sizes the pool, it does not pin OS threads.
         if spec:
             options.extend(["--suffix-draft", "0"])
+        if kv_pool is not None:
+            options.extend(["--kv-pool", str(kv_pool)])
         if pool_affinity == "p-cores":
             options.extend(["--pool-affinity", pool_affinity])
         engine = ProcessEngine(str(BINARY), ["--model", str(packed), "--spec", str(spec),
@@ -198,6 +202,7 @@ def main():
     ap.add_argument("--ctx-size", type=int, default=8192)
     ap.add_argument("--expert-slot-limit", type=int,
                     help="map qwen4exp experts and cap requested largest-blob slots within the shared memory budget")
+    ap.add_argument("--kv-pool", type=int, help="hold native KV pages for this many tokens at startup")
     ap.add_argument("--spec", type=int, default=0, choices=(0, *range(2, 9)),
                     help="verification window for an embedded qwen4exp next-n drafter (default off)")
     ap.add_argument("--pool-affinity", choices=("auto", "p-cores"),
@@ -216,7 +221,7 @@ def main():
     stop = threading.Event()
     LOG.info("starting context=%d", a.ctx_size)
     with loading():
-        service = load(a.model.resolve(strict=True), a.ctx_size, a.expert_slot_limit, a.gguf_batch_size, a.pool_affinity, a.spec, a.gguf_pipeline)
+        service = load(a.model.resolve(strict=True), a.ctx_size, a.expert_slot_limit, a.gguf_batch_size, a.pool_affinity, a.spec, a.gguf_pipeline, a.kv_pool)
     service.audit = audit
     router = Router([service])
     try:

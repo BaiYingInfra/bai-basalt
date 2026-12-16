@@ -27,6 +27,17 @@ inline int64_t cells_for_positions(int64_t positions, int64_t max_cells, int seg
 /// The cells a position's step takes beyond it when a request grows: a slot's smaller step, or the solo session's.
 inline int64_t kv_grow_cells(int batch) { return batch > 0 ? 4096 : 16384; }
 
+// A lone slot that just fits its prompt otherwise maps again in the first
+// decode windows. Use at most one small growth step of already-held pages.
+// Never make a request require fresh VRAM, even at a granularity boundary.
+template<class Growth>
+inline int64_t funded_slot_cells(int64_t normal, int64_t need, int64_t limit, int64_t free_bytes, Growth growth) {
+    const int64_t ahead = std::min(kv_grow_cells(1) / 4, limit - need);
+    const int64_t target = need + ahead;
+    if (target <= normal || free_bytes <= 0 || growth(target) > (uint64_t) free_bytes) return normal;
+    return target;
+}
+
 /// The cells a conversation of `positions` holds in the KV floor (--kv-pool): a slot's need under --max-running (`batch` > 0),
 /// else the solo session's positions and its next step (at least the elastic base `elastic`), at most `max_cells`. The start's
 /// floor (Engine::hold_pool_floor) and the plan (--gpu-plan) size a conversation from this one count.
