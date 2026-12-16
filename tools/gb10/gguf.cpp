@@ -37,16 +37,10 @@ extern "C" Session *gguf_open(const char *path, uint32_t context, uint32_t batch
         auto s = std::make_unique<Session>();
         auto m = llama_model_default_params();
         m.n_gpu_layers = 999;
-        // The weights live in CUDA buffers. Avoid a second cache of the
-        // expert tensors in the same physical memory during the upload.
-        m.load_mode = LLAMA_LOAD_MODE_DIRECT_IO;
         s->model = llama_model_load_from_file(path, m);
         if (!s->model) return nullptr;
         auto c = llama_context_default_params();
         c.n_ctx = context;
-        // Fully offloaded graph, one sequence. Avoid a CPU team per token.
-        c.n_threads = 1;
-        c.n_threads_batch = 1;
         c.n_batch = batch_size;
         c.n_ubatch = batch_size;
         // Only the final prompt token (or one decode token) needs a logit row.
@@ -69,9 +63,7 @@ extern "C" bool gguf_begin(Session *s, float temperature, int top_k, float top_p
             llama_synchronize(s->ctx);
             s->pending = false;
         }
-        // Forget all sequence positions and recurrent sources. The first
-        // graph initializes the recurrent state, masked KV rows stay unused.
-        llama_memory_clear(llama_get_memory(s->ctx), false);
+        llama_memory_clear(llama_get_memory(s->ctx), true);
         s->pos = 0;
         // Use the backend argmax only for greedy sampling without penalties.
         // Reuse that stateless chain to avoid reserving the CUDA graph again.
