@@ -10,6 +10,11 @@ From the source root run `python -m unittest tools.gb10.test_service` with the d
 
 ## Shared memory experiments on GB10
 
+The [four-model memory study](results/20261216-uma/README.md) covers
+session parking, coalesced expert reads, context resets and direct I/O.
+Run the Linux idle gate checks with `python3 -B tools/gb10/test_uma.py`
+using a host Python with psutil. The packaged server does not need psutil.
+
 On the optimization branch, pass `--expert-slot-limit 2048` to the packaged
 `bai-basalt` entry point to constrain expert memory when other workloads share
 the machine. Omit the option to keep automatic selection. The option forces

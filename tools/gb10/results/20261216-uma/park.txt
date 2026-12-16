@@ -1,0 +1,12 @@
+basalt serve: park KV: 2 MiB faulted ahead
+basalt serve: conversation cache: the outgoing conversation of 37 tokens went to RAM (129 MiB) in 8 ms
+basalt serve: park KV: reused 2 MiB
+basalt serve: conversation cache: the outgoing conversation of 677 tokens went to RAM (144 MiB) in 7 ms
+basalt serve: park KV: reused 15 MiB
+basalt serve: park KV: pool 5 segments, 86 MiB
+basalt serve: park KV: pool 0 segments, 5 MiB
+basalt serve: park KV: pool 5 segments, 91 MiB
+basalt serve: conversation cache: the outgoing conversation of 4597 tokens went to RAM (231 MiB) in 933 ms
+basalt serve: park KV: reused 5 MiB
+basalt serve: park KV: pool 0 segments, 0 MiB
+basalt serve: conversation cache: restored 671 tokens (checkpoint) in 2.6 ms; parked=1 bytes=242046288

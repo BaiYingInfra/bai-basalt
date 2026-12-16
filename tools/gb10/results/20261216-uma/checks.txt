@@ -1,0 +1,11 @@
+10000 file runs, 144 CUDA ring generations passed
+conversation_cache_test: 17067 checks passed
+conversation_memory_test: 41 checks passed
+expert dispatch: job_of is empty after every exit, a plan without a residency table is a miss, and the tables hold the widest window
+file_expert_source_test: PASS
+pinned pool: locked
+checkpoint_transfer_test: 39 checks passed
+conversation_cache_test: 17195 checks passed
+MiniCPM5-15B-A2.5B-Q4_K_M.gguf cancel 1/2/3/7/15, sampler switch and close passed f57e5ea2c00e541ae2c6a53a7ff8eda7b0a99af97821353546968159f7218c90
+Qwen3.6-35B-A3B-UD-Q4_K_M.gguf cancel 1/2/3/7/15, sampler switch and close passed aa8a5414ca6251d6a00cd3c8fdccf77b7f001f2cc1b19ec831eef2eb9bba7d4f
+10000 file runs, 144 CUDA ring generations passed
