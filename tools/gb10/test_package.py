@@ -1,17 +1,17 @@
 """Exercise the installed service through the BaiStudio manifest, from a different cwd."""
+import argparse
 import json
 import os
 from pathlib import Path
 import socket
 import subprocess
-import sys
 import tempfile
 import time
 import urllib.error
 import urllib.request
 
 
-def smoke(package, model, logs, run, fallback=False):
+def smoke(package, model, logs, run, fallback=False, slot_limit=None):
     launch = json.loads((package / "baistudio-engine.json").read_text())
     entry = package / launch["executable"]
     subprocess.run([entry, *launch["health_args"]], cwd=logs, check=True, timeout=60)
@@ -24,6 +24,8 @@ def smoke(package, model, logs, run, fallback=False):
         port = sock.getsockname()[1]
     url = f"http://127.0.0.1:{port}"
     args = [a.format(model=model, port=port) for a in launch["args"]]
+    if slot_limit is not None:
+        args.extend(["--expert-slot-limit", str(slot_limit)])
     with runtime.open("x") as f:
         proc = subprocess.Popen([entry, *args], cwd=logs, stdout=f, stderr=f,
                                 env=dict(os.environ, BAISTUDIO_ENGINE_LOG=str(engine)))
@@ -39,6 +41,10 @@ def smoke(package, model, logs, run, fallback=False):
                     break
                 except OSError:
                     time.sleep(1)
+        if slot_limit is not None:
+            slots = int(runtime.read_text().split("requested_slots=")[1].split()[0])
+            assert 0 < slots <= slot_limit
+            print(run, "requested_slots", slots, flush=True)
         print(run, "ready", flush=True)
         endpoint = url + "/v1/chat/completions"
         prompt = "What is 2 plus 2? Answer in one digit."
@@ -90,12 +96,19 @@ def smoke(package, model, logs, run, fallback=False):
 
 
 if __name__ == "__main__":
-    root, weights = (Path(a).resolve(strict=True) for a in sys.argv[1:3])
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("package", type=Path)
+    parser.add_argument("model", type=Path)
+    parser.add_argument("--restart", action="store_true")
+    parser.add_argument("--expert-slot-limit", type=int)
+    args = parser.parse_args()
+    root, weights = args.package.resolve(strict=True), args.model.resolve(strict=True)
     directory = Path(tempfile.mkdtemp(prefix="basalt-smoke-"))
     print(directory, flush=True)
-    smoke(root, weights, directory, "first")
-    if "--restart" in sys.argv:
+    limit = args.expert_slot_limit
+    smoke(root, weights, directory, "first", slot_limit=limit)
+    if args.restart:
         first = (directory / "first.engine.log").read_bytes()
-        smoke(root, weights, directory, "restart")
-        smoke(root, weights, directory, "fallback", fallback=True)
+        smoke(root, weights, directory, "restart", slot_limit=limit)
+        smoke(root, weights, directory, "fallback", fallback=True, slot_limit=limit)
         assert (directory / "first.engine.log").read_bytes() == first

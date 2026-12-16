@@ -5,7 +5,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
 
-from serve.gb10 import GgufEngine, cache_key, dialect_for, expert_options
+from serve.gb10 import GgufEngine, cache_key, dialect_for, expert_options, load
 from serve.engine.errors import EngineError
 from model_sections import ConvertError
 
@@ -24,6 +24,42 @@ class ServiceProperties(unittest.TestCase):
                     self.assertLessEqual(int(count), layers * experts // 2)
                     previous = int(count)
                 self.assertEqual(expert_options(kv, packed, 2 * packed), [])
+
+    def test_slot_limit_can_only_reduce_the_mapped_budget(self):
+        for layers, experts, active, gib in [(40, 256, 8, 33), (48, 512, 10, 80)]:
+            kv = {"qwen4exp.block_count": layers, "qwen4exp.expert_count": experts,
+                  "qwen4exp.expert_used_count": active}
+            floor, total = layers * active, layers * experts
+            packed = gib << 30
+            for limit in [-1, 0, floor - 1]:
+                with self.assertRaises(ValueError):
+                    expert_options(kv, packed, 2 * packed, limit)
+            for limit in [floor, 2048, 4096, total, 2 * total]:
+                previous = 0
+                for available in [0, *(i << 30 for i in range(1, 401))]:
+                    mmap, cache, count = expert_options(kv, packed, available, limit)
+                    self.assertEqual([mmap, cache], ["--mmap-experts", "--expert-cache"])
+                    self.assertLessEqual(max(previous, floor), int(count))
+                    self.assertLessEqual(int(count), min(limit, total))
+                    if available < 2 * packed:
+                        default = expert_options(kv, packed, available)
+                        self.assertEqual(int(count), min(limit, int(default[-1])))
+                    previous = int(count)
+
+    def test_invalid_limit_rejected_before_conversion(self):
+        with patch("serve.gb10.GGUFFile") as gguf, patch("serve.gb10.pack") as pack:
+            gguf.return_value.metadata = {"general.architecture": "qwen4exp", "qwen4exp.block_count": 40,
+                                          "qwen4exp.expert_used_count": 8}
+            with self.assertRaisesRegex(ValueError, "320"):
+                load("model", 8192, 319)
+            pack.assert_not_called()
+
+    def test_slot_limit_does_not_silently_change_gguf_adapters(self):
+        for arch in ("minicpm5_moe", "qwen35moe"):
+            with patch("serve.gb10.GGUFFile") as gguf:
+                gguf.return_value.metadata = {"general.architecture": arch}
+                with self.assertRaisesRegex(ValueError, "qwen4exp"):
+                    load("model", 8192, 2048)
 
     def test_all_shards_participate_in_cache_identity(self):
         with TemporaryDirectory() as root:

@@ -7,3 +7,21 @@ The Factory recipe builds the upstream Basalt binary with sm_121 and packages it
 - This entry point serves one text request at a time. It does not load a projector or speculative model. Upstream CLI defaults are unchanged.
 
 From the source root run `python -m unittest tools.gb10.test_service` with the dependencies in `tools/gb10/requirements.txt`. Test an extracted package with `python tools/gb10/test_package.py /path/to/package /path/to/first.gguf`.
+
+## Shared memory experiments on GB10
+
+On the optimization branch, pass `--expert-slot-limit 2048` to the packaged
+`bai-basalt` entry point to constrain expert memory when other workloads share
+the machine. Omit the option to keep automatic selection. The option forces
+file-backed experts and caps the native cache request at the smaller of the
+limit and the mapped budget. It cannot raise that budget. Values below one
+active set (layers times active experts) are rejected before conversion.
+Only the native qwen4exp backend accepts this option.
+
+The native unit is a slot for the largest expert blob. Smaller blobs can fit
+more physical experts within that budget. Check `requested_slots` in the
+engine log and the allocated GiB in stderr. This is neither a process memory
+limit nor a guarantee of faster startup. A smaller cache can increase reads
+and change where expert math runs, including its rounding. Keep automatic
+adaptation enabled when evaluating the normal service. To smoke-test the
+option, append the same argument to `tools/gb10/test_package.py`.

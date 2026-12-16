@@ -111,23 +111,38 @@ def pack(path):
     return target
 
 
-def expert_options(kv, packed_bytes, available):
+def expert_floor(kv, slot_limit):
+    floor = kv["qwen4exp.block_count"] * kv["qwen4exp.expert_used_count"]
+    if slot_limit is not None and slot_limit < floor:
+        raise ValueError(f"--expert-slot-limit must be at least {floor} for this model")
+    return floor
+
+
+def expert_options(kv, packed_bytes, available, slot_limit=None):
     # GB10 shares RAM with CUDA. Leave room for dense weights, staging and other
     # processes. Uncached experts can use clean, reclaimable file-backed pages.
-    if packed_bytes * 2 <= available:
+    if slot_limit is None and packed_bytes * 2 <= available:
         return []
     layers = kv["qwen4exp.block_count"]
     total = layers * kv["qwen4exp.expert_count"]
-    floor = layers * kv["qwen4exp.expert_used_count"]
+    floor = expert_floor(kv, slot_limit)
     slots = max(floor, available * total // (4 * packed_bytes))
+    if slot_limit is not None:
+        # This limits requested slots of the largest blob. Basalt may pack more
+        # physical experts into the same bytes when layers have different quants.
+        slots = min(slots, slot_limit, total)
     return ["--mmap-experts", "--expert-cache", str(slots)]
 
 
-def load(path, context):
+def load(path, context, slot_limit=None):
     kv = GGUFFile(path).metadata
     arch = kv.get("general.architecture")
     if arch not in ("qwen4exp", "minicpm5_moe", "qwen35moe"):
         raise ValueError("unsupported GGUF architecture or non-leading shard")
+    if slot_limit is not None:
+        if arch != "qwen4exp":
+            raise ValueError("--expert-slot-limit requires the native qwen4exp backend")
+        expert_floor(kv, slot_limit)  # Reject invalid settings before a potentially large conversion.
     template = kv["tokenizer.chat_template"]
     dialect = dialect_for(arch, template, chat_protocol(kv))
     tokenizer = Tokenizer.from_metadata(kv)
@@ -142,7 +157,7 @@ def load(path, context):
 
         ProcessEngine.stderr_sink = summarize
         packed = pack(path)
-        options = expert_options(kv, packed.stat().st_size, psutil.virtual_memory().available)
+        options = expert_options(kv, packed.stat().st_size, psutil.virtual_memory().available, slot_limit)
         if options:
             LOG.info("memory-mapped experts requested_slots=%s", options[-1])
         engine = ProcessEngine(str(BINARY), ["--model", str(packed), "--spec", "0",
@@ -160,6 +175,8 @@ def main():
     ap.add_argument("--model", type=Path)
     ap.add_argument("--port", type=int, default=18098)
     ap.add_argument("--ctx-size", type=int, default=8192)
+    ap.add_argument("--expert-slot-limit", type=int,
+                    help="map qwen4exp experts and cap requested largest-blob slots within the shared memory budget")
     a = ap.parse_args()
     if a.check:
         library()
@@ -171,7 +188,7 @@ def main():
     stop = threading.Event()
     LOG.info("starting context=%d", a.ctx_size)
     with loading():
-        service = load(a.model.resolve(strict=True), a.ctx_size)
+        service = load(a.model.resolve(strict=True), a.ctx_size, a.expert_slot_limit)
     service.audit = audit
     router = Router([service])
     try:
