@@ -430,14 +430,20 @@ __global__ void __launch_bounds__(256 * HC) hc_read_kernel(uint16_t* __restrict_
     }
     if constexpr (K32 != 0) {
         const float gsh = sigm(cb.sg[t]);
-        for (int d = threadIdx.x; d < N; d += 256 * HC) {
-            float sum = 0.f;
+        // Adjacent features share the slot and gate. Read both with one
+        // aligned load per pick and keep the two FMA chains independent.
+        for (int d = threadIdx.x; d < N / 2; d += 256 * HC) {
+            float x = 0.f, y = 0.f;
 #pragma unroll
             for (int k = 0; k < K32; ++k) {
                 const int64_t pick = t * K32 + k;
-                sum = fmaf(cb.w[pick], cb.rows32[(int64_t) cb.slot[pick] * N + d], sum);
+                const float2 v = reinterpret_cast<const float2*>(cb.rows32 + (int64_t) cb.slot[pick] * N)[d];
+                x = fmaf(cb.w[pick], v.x, x);
+                y = fmaf(cb.w[pick], v.y, y);
             }
-            sh_bo[d] = bfv(bf(sum + bfv(cb.shared[t * N + d]) * gsh));
+            const uint32_t shw = reinterpret_cast<const uint32_t*>(cb.shared + t * N)[d];
+            *reinterpret_cast<float2*>(sh_bo + 2 * d) =
+                make_float2(bfv(bf(x + __uint_as_float(shw << 16) * gsh)), bfv(bf(y + __uint_as_float(shw & 0xffff0000u) * gsh)));
         }
         __syncthreads();
     } else if (COMB) {
