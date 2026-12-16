@@ -13,12 +13,15 @@ clock = time.monotonic
 
 
 # Override only placement inside the test process. Keep the packaged service and HTTP entry.
-def launch_code(slots=4096, adapt=0):
+def launch_code(slots=4096, adapt=0, affinity=None):
+    options = ["--mmap-experts", "--expert-cache", str(slots), "--adapt-every", str(adapt)]
+    if affinity:
+        options += ["--pool-affinity", affinity]
     return f"""
 import sys
 sys.path.insert(0, ".")
 import serve.gb10 as app
-app.expert_options = lambda *_: ["--mmap-experts", "--expert-cache", "{slots}", "--adapt-every", "{adapt}"]
+app.expert_options = lambda *_: {options!r}
 app.main()
 """
 
@@ -48,13 +51,15 @@ def chat(url, prompt):
     return answer, first, round(first - sent, 3)
 
 
-def run(package, model, logfile, *, start_code=launch_code(), on_ready=None, after_chat=None):
+def run(package, model, logfile, *, start_code=launch_code(), on_ready=None, after_chat=None,
+        launcher_args=()):
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         port = s.getsockname()[1]
     url = f"http://127.0.0.1:{port}"
-    args = ["./python/bin/python3", "-IBu", "-c", start_code, "--model", str(model.resolve()),
-            "--port", str(port), "--ctx-size", "8192"]
+    command = (["./bai-basalt", *launcher_args] if start_code is None else
+               ["./python/bin/python3", "-IBu", "-c", start_code])
+    args = [*command, "--model", str(model.resolve()), "--port", str(port), "--ctx-size", "8192"]
     with logfile.open("x") as log:
         start = clock()
         proc = subprocess.Popen(args, cwd=package, stdout=log, stderr=log)
@@ -83,13 +88,16 @@ def run(package, model, logfile, *, start_code=launch_code(), on_ready=None, aft
     if proc.returncode:
         raise RuntimeError(f"exit {proc.returncode}, see {logfile}")
     lines = logfile.read_text()
+    timings = dict(ready_s=round(ready-start, 3), first_content_s=round(first-start, 3), ttft_s=ttft,
+                   second_ttft_s=second, answers=[answer, longer])
+    if start_code is None and "loading backend=libllama-cuda" in lines:
+        return timings
     placement = re.search(r"expert cache (\d+) slots, ([.\d]+) GiB of VRAM", lines)
     warm = re.search(r"prompt path warmed by two internal prompts of (\d+) and (\d+) tokens \(both read\)", lines)
     if not placement or not warm:
         raise RuntimeError(f"missing placement or warm-up evidence, see {logfile}")
-    return dict(ready_s=round(ready-start, 3), first_content_s=round(first-start, 3), ttft_s=ttft,
-                second_ttft_s=second, answers=[answer, longer], slots=int(placement[1]),
-                cache_gib=float(placement[2]), warm=list(map(int, warm.groups())))
+    return dict(timings, slots=int(placement[1]), cache_gib=float(placement[2]),
+                warm=list(map(int, warm.groups())))
 
 
 if __name__ == "__main__":

@@ -28,16 +28,18 @@ def read_io(proc):
     return dict(ready_read_bytes=int(io["read_bytes"]), ready_majflt=int((child / "stat").read_text().split()[11]))
 
 
-def decode(url):
+def decode(url, records=8):
     from bench_peak_concurrency import build_synthetic_prompt, chat_stream_timed, evaluate_full_concurrency_decode
-    prompt = build_synthetic_prompt(8, "WAVE-gb10-1")
+    prompt = build_synthetic_prompt(records, "WAVE-gb10-1")
     stream = chat_stream_timed(base_url=url, model="bai-basalt", max_tokens=512, think_style="llama",
                                messages=[dict(role="user", content=prompt)])
     metrics = evaluate_full_concurrency_decode(streams=[stream], concurrency=1)
     if not metrics["valid_full_concurrency"] or not stream["content"] or stream["finish_reason"] not in ("stop", "length"):
         raise RuntimeError((stream["err"], stream["finish_reason"], metrics))
-    values = {k: stream[k] for k in ("prompt_tokens", "generated_tokens", "event_count", "client_gen_s",
-                                      "client_dec_tps", "ttft_s", "finish_reason")}
+    if stream["cached_tokens"] or not stream["prompt_tokens"] or not stream["client_dec_tps"]:
+        raise RuntimeError("expected a cold prompt and a measurable decode interval")
+    values = {k: stream[k] for k in ("prompt_tokens", "cached_tokens", "client_pp_tps", "generated_tokens",
+                                      "event_count", "client_gen_s", "client_dec_tps", "ttft_s", "finish_reason")}
     values["sha256"] = hashlib.sha256(stream["content"].encode()).hexdigest()
     return values
 
@@ -65,9 +67,11 @@ def main():
     change.add_argument("--slots", type=int, default=4096)
     change.add_argument("--candidate", type=Path)
     change.add_argument("--adaptive", action="store_true")
+    change.add_argument("--p-cores", action="store_true")
     ap.add_argument("--order", choices=("AB", "ABBA"), default="ABBA")
     ap.add_argument("--cold-pack", type=Path)
     ap.add_argument("--bench-dir", type=Path)
+    ap.add_argument("--records", type=int, default=8)
     args = ap.parse_args()
     if args.slots <= 0:
         ap.error("slots must be positive")
@@ -81,7 +85,7 @@ def main():
     for i, arm in enumerate(args.order, 1):
         package = packages[arm]
         binary = binaries[package]
-        adapt = int(args.adaptive and arm == "B")
+        adapt = int(args.p_cores or (args.adaptive and arm == "B"))
         count = 4096 if arm == "A" else args.slots
         log = args.output / f"{i}{arm}.log"
         if args.cold_pack:
@@ -97,9 +101,11 @@ def main():
             row.update(read_io(proc))
             row["system_delta"] = {k: v - before[k] for k, v in counters().items()}
 
-        row.update(run(package, args.model, log, start_code=launch_code(count, adapt),
+        affinity = "p-cores" if args.p_cores and arm == "B" else None
+        row["affinity"] = affinity or "auto"
+        row.update(run(package, args.model, log, start_code=launch_code(count, adapt, affinity),
                        on_ready=ready,
-                       after_chat=lambda url: row.update(decode=decode(url)) if args.bench_dir else None))
+                       after_chat=lambda url: row.update(decode=decode(url, args.records)) if args.bench_dir else None))
         text = log.read_text()
         row["warm_s"] = float(re.search(r"\(both read\) in ([.\d]+) s", text)[1])
         row["placement"] = re.search("experts live in VRAM .*", text)[0]
