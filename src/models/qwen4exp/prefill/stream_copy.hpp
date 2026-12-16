@@ -11,12 +11,31 @@ struct StreamEntry {
     const uint8_t* pdev;
 };
 
+inline bool uses_route_snapshot(const StreamEntry& entry) {
+    return entry.job < 0 && entry.pdev == nullptr;
+}
+
+// One copy stream reuses ring slots in order. A release event recorded on
+// a group's last slot cannot be recorded again until that slot is issued.
+// Forget the wait at the owner slot, including when a group wraps the ring.
+class BatchWait {
+public:
+    bool needed(int slot, int event) {
+        const bool wait = event >= 0 && event != previous_;
+        previous_ = slot == event ? -1 : event;
+        return wait;
+    }
+
+private:
+    int previous_ = -1;
+};
+
 class PinnedCopyDecision {
 public:
     template<class WaitForSlot, class RecordedLayer, class ReadyCounts>
     bool skip(const StreamEntry& entry, bool has_snapshot, bool slot_live,
               WaitForSlot wait_for_slot, RecordedLayer recorded_layer, ReadyCounts ready_counts) {
-        if (!has_snapshot || entry.job >= 0 || entry.pdev != nullptr) return false;
+        if (!has_snapshot || !uses_route_snapshot(entry)) return false;
         if (layer_ != entry.l) {
             layer_ = entry.l;
             counts_ = nullptr;

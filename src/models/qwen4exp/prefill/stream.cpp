@@ -10,6 +10,7 @@
 #include "basalt/log.hpp"
 #include "basalt/platform/system.hpp"
 #include <algorithm>
+#include <algorithm>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -35,35 +36,6 @@ bool Prefill::Run::Chunk::publish_route(int64_t layer) {
 }
 
 bool Prefill::Run::Chunk::start_stream() {
-    // Measured on a Windows 11 WDDM box (RTX 5060 Ti 16 GB on PCIe 3.0, CUDA 13.3): every per-layer
-    // host readback of the routing counts costs ~32 ms regardless of the stream it rides on - D2H alone
-    // with no events (6808 ms), events removed or not, on the compute stream or a side stream waiting
-    // only the routing mark (6827 ms). 48 layers = ~1.5 s per chunk: prefill 5131 ms -> 6816 ms, and
-    // the copies the snapshot saves cannot repay that. The same driver model batches submissions
-    // wherever the platform layer reports that device memory pages out to system memory (Windows
-    // and WSL2), so a readback in the middle of a working queue serializes it there and the
-    // snapshot stays off until a cheaper host view of routing exists; elsewhere the flag is false
-    // and the snapshot path runs unchanged.
-    const bool readbacks_stall = basalt::platform::gpu_memory_pages();
-    if (stream_all && first_stage && single_chunk && LB == 0 && LE == g.n_layers && !ppc && m.hist_on
-        && !readbacks_stall) {
-        const size_t bytes = (size_t) g.n_layers * g.n_expert * sizeof(uint32_t);
-        route_snapshot.stream = cs;
-        uint32_t* counts = nullptr;
-        if (cudaMallocHost((void**) &counts, bytes) == cudaSuccess) {
-            route_snapshot.ready.resize((size_t) g.n_layers, nullptr);
-            bool ready = true;
-            for (cudaEvent_t& event : route_snapshot.ready) {
-                if (cudaEventCreateWithFlags(&event, cudaEventDisableTiming) != cudaSuccess) {
-                    ready = false;
-                    break;
-                }
-            }
-            // A missing hint leaves the original streaming path available.
-            if (ready) route_snapshot.counts = counts;
-            else cudaFreeHost(counts);
-        }
-    }
     if (stream_all) {
         seq_start.assign((size_t) g.n_layers + 1, 0);
         std::vector<Stager::Job> js;
@@ -98,12 +70,43 @@ bool Prefill::Run::Chunk::start_stream() {
         }
         m.stager->start(std::move(js));
     }
+    // File jobs and peer copies never consume a host routing snapshot.
+    // Measured on a Windows 11 WDDM box (RTX 5060 Ti 16 GB on PCIe 3.0, CUDA 13.3): every per-layer
+    // host readback of the routing counts costs ~32 ms regardless of the stream it rides on - D2H alone
+    // with no events (6808 ms), events removed or not, on the compute stream or a side stream waiting
+    // only the routing mark (6827 ms). 48 layers = ~1.5 s per chunk: prefill 5131 ms -> 6816 ms, and
+    // the copies the snapshot saves cannot repay that. The same driver model batches submissions
+    // wherever the platform layer reports that device memory pages out to system memory (Windows
+    // and WSL2), so a readback in the middle of a working queue serializes it there and the
+    // snapshot stays off until a cheaper host view of routing exists; elsewhere the flag is false
+    // and the snapshot path runs unchanged.
+    const bool readbacks_stall = basalt::platform::gpu_memory_pages();
+    if (stream_all && first_stage && single_chunk && LB == 0 && LE == g.n_layers && !ppc && m.hist_on
+        && !readbacks_stall && std::any_of(seq.begin(), seq.end(), uses_route_snapshot)) {
+        const size_t bytes = (size_t) g.n_layers * g.n_expert * sizeof(uint32_t);
+        route_snapshot.stream = cs;
+        uint32_t* counts = nullptr;
+        if (cudaMallocHost((void**) &counts, bytes) == cudaSuccess) {
+            route_snapshot.ready.resize((size_t) g.n_layers, nullptr);
+            bool ready = true;
+            for (cudaEvent_t& event : route_snapshot.ready) {
+                if (cudaEventCreateWithFlags(&event, cudaEventDisableTiming) != cudaSuccess) {
+                    ready = false;
+                    break;
+                }
+            }
+            // A missing hint leaves the original streaming path available.
+            if (ready) route_snapshot.counts = counts;
+            else cudaFreeHost(counts);
+        }
+    }
     chunk_stager_done.st = stream_all ? m.stager.get() : nullptr;
     peer_async = remote_device >= 0 && m.peer_stage.setup(remote_device, (size_t) MAXBLOB());
     if (threaded_issue) {
         issuer = std::thread([this] {
             const core::OnDevice od(m.device);
             PinnedCopyDecision pinned_copy;
+            BatchWait waits;
             for (size_t idx = 0; idx < seq.size(); ++idx) {
                 if (idx >= a_consumed.load(std::memory_order_acquire) + (size_t) m.ring) {
                     (void) cudaStreamQuery(m.copy);
@@ -123,7 +126,8 @@ bool Prefill::Run::Chunk::start_stream() {
                         return route_snapshot.counts + (size_t) layer * g.n_expert;
                     });
                 const size_t bytes = (size_t) lay0.blob_size(en.l, en.e);
-                if (m.stage_live[sl]) cudaStreamWaitEvent(m.copy, m.used[m.used_of[sl]], 0);
+                const int release = m.stage_live[sl] ? m.used_of[sl] : -1;
+                if (waits.needed(sl, release)) cudaStreamWaitEvent(m.copy, m.used[release], 0);
                 if (!skip) {
                     if (en.pdev != nullptr) {
                         if (peer_async) m.peer_stage.copy(m.stage_dev[sl], en.pdev, bytes, m.copy);

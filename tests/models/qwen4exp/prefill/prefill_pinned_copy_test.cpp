@@ -49,6 +49,23 @@ int main() {
     const StreamEntry staged{layer, 0, &blob, 0, nullptr};
     const StreamEntry peer{layer, 0, nullptr, -1, &blob};
     int failures = 0;
+    using basalt::prefill::detail::BatchWait;
+    using basalt::prefill::detail::uses_route_snapshot;
+    if (!uses_route_snapshot(cold) || uses_route_snapshot(staged) || uses_route_snapshot(peer)) ++failures;
+    for (int ring = 1; ring <= 64; ++ring) {
+        for (int start = 0; start < ring; ++start) {
+            BatchWait waits;
+            int pos = start;
+            for (int length = 1; length <= ring; ++length) {
+                const int event = (pos + length - 1) % ring;
+                for (int step = 0; step < length; ++step) {
+                    if (waits.needed(pos, event) != (step == 0)) ++failures;
+                    pos = (pos + 1) % ring;
+                }
+            }
+            if (waits.needed(pos, -1) || !waits.needed(pos, pos)) ++failures;
+        }
+    }
     auto check = [&](const char* name, PinnedCopyDecision& decision, Routing& routing,
                      const StreamEntry& entry, bool snapshot, bool slot_live,
                      bool expected_skip, std::string_view expected_calls) {
