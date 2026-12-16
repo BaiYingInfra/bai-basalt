@@ -152,6 +152,34 @@ class ServiceProperties(unittest.TestCase):
                 if mode == "p-cores":
                     self.assertEqual(args[-2:], ["--pool-affinity", mode])
 
+    def test_nextn_requires_one_native_layer_and_separate_cache(self):
+        with TemporaryDirectory() as root:
+            path = Path(root) / "a.gguf"
+            path.write_bytes(b"x")
+            self.assertEqual(cache_key(path), cache_key(path, False))
+            self.assertNotEqual(cache_key(path), cache_key(path, True))
+        with patch("serve.gb10.GGUFFile") as gguf:
+            for arch in ("minicpm5_moe", "qwen35moe", "qwen4exp"):
+                for layers in (0, 1, 2):
+                    for width in (1, 2, 8, 9):
+                        if arch == "qwen4exp" and layers == 1 and width in (2, 8):
+                            continue
+                        gguf.return_value.metadata = {"general.architecture": arch, "qwen4exp.nextn_predict_layers": layers}
+                        with self.assertRaisesRegex(ValueError, "embedded"):
+                            load("model", 8192, spec=width)
+
+    def test_eh_projection_splits_columns_and_preserves_matmul(self):
+        import numpy as np
+        from nextn_gguf import split_eh
+        rng = np.random.default_rng(42)
+        for width in (1, 2, 7, 32, 64):
+            eh = rng.integers(-32, 32, (width, 2*width))
+            e, h = split_eh(eh)
+            x, y = rng.integers(-8, 8, (2, width))
+            np.testing.assert_array_equal(e @ x + h @ y, eh @ np.concatenate((x, y)))
+            with self.assertRaises(ValueError):
+                split_eh(eh[:, :-1])
+
     def test_dialects_and_end_tokens(self):
         self.assertEqual(dialect_for("qwen4exp", protocol="qwen4").name, "qwen4")
         for arch in ("qwen4exp", "qwen35moe", "minicpm5_moe"):

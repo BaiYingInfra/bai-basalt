@@ -12,6 +12,7 @@ from pathlib import Path
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import uuid
@@ -84,28 +85,34 @@ def loading():
         done.set()
 
 
-def cache_key(path):
+def cache_key(path, mtp=False):
     files = []
     for shard in expand_shards(path):
         st = shard.stat()
         files.append((str(shard.resolve()), st.st_size, st.st_mtime_ns, st.st_ino, st.st_ctime_ns))
-    return hashlib.sha256(json.dumps(["text-v1", files]).encode()).hexdigest()
+    return hashlib.sha256(json.dumps(["nextn-v1" if mtp else "text-v1", files]).encode()).hexdigest()
 
 
-def pack(path):
+def pack(path, mtp=False):
     cache = Path.home() / ".cache/BaiStudio/basalt-models"
     cache.mkdir(parents=True, exist_ok=True)
-    key = cache_key(path)
+    key = cache_key(path, mtp)
     target = cache / (key + ".basalt")
     with target.with_suffix(".lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         if not target.exists():
             LOG.info("converting GGUF shards to Basalt format")
-            # The upstream converter publishes its result atomically.
-            subprocess.run([sys.executable, "-I", "-B", ROOT / "tools/convert/convert.py",
-                            "--gguf", path, "--no-vision", "--compat-bf16", "--name", path.stem,
-                            "--out", target], check=True)
-            if cache_key(path) != key:
+            cmd = [sys.executable, "-I", "-B", ROOT / "tools/convert/convert.py",
+                   "--gguf", path, "--no-vision", "--compat-bf16", "--name", path.stem, "--out", target]
+            if mtp:
+                from nextn_gguf import export_nextn
+                # Scratch lives alongside the cache, never in tmpfs on unified memory.
+                with tempfile.TemporaryDirectory(dir=cache) as source:
+                    export_nextn(path, Path(source))
+                    subprocess.run([*cmd, "--mtp-source", source], check=True)
+            else:
+                subprocess.run(cmd, check=True)
+            if cache_key(path, mtp) != key:
                 target.unlink()
                 raise RuntimeError("input changed during conversion")
     return target
@@ -134,11 +141,13 @@ def expert_options(kv, packed_bytes, available, slot_limit=None):
     return ["--mmap-experts", "--expert-cache", str(slots)]
 
 
-def load(path, context, slot_limit=None, gguf_batch=None, pool_affinity=None):
+def load(path, context, slot_limit=None, gguf_batch=None, pool_affinity=None, spec=0):
     kv = GGUFFile(path).metadata
     arch = kv.get("general.architecture")
     if arch not in ("qwen4exp", "minicpm5_moe", "qwen35moe"):
         raise ValueError("unsupported GGUF architecture or non-leading shard")
+    if spec and (arch != "qwen4exp" or kv.get("qwen4exp.nextn_predict_layers") != 1 or spec not in range(2, 9)):
+        raise ValueError("--spec requires one embedded qwen4exp next-n layer and a 2..8 token window")
     if pool_affinity is not None and arch != "qwen4exp":
         raise ValueError("--pool-affinity requires the native qwen4exp backend")
     if gguf_batch is not None and arch == "qwen4exp":
@@ -160,15 +169,17 @@ def load(path, context, slot_limit=None, gguf_batch=None, pool_affinity=None):
                 print(line.rstrip(), file=sys.stderr, flush=True)
 
         ProcessEngine.stderr_sink = summarize
-        packed = pack(path)
+        packed = pack(path, mtp=bool(spec))
         options = expert_options(kv, packed.stat().st_size, psutil.virtual_memory().available, slot_limit)
         if options:
             LOG.info("memory-mapped experts requested_slots=%s", options[-1])
         # Omitting the native flag preserves its adaptive worker calibration.
         # The explicit p-cores mode sizes the pool, it does not pin OS threads.
+        if spec:
+            options.extend(["--suffix-draft", "0"])
         if pool_affinity == "p-cores":
             options.extend(["--pool-affinity", pool_affinity])
-        engine = ProcessEngine(str(BINARY), ["--model", str(packed), "--spec", "0",
+        engine = ProcessEngine(str(BINARY), ["--model", str(packed), "--spec", str(spec),
                                              "--max-context", str(context), *options], env=env)
     else:
         LOG.info("loading backend=libllama-cuda arch=%s device=CUDA0", arch)
@@ -185,6 +196,8 @@ def main():
     ap.add_argument("--ctx-size", type=int, default=8192)
     ap.add_argument("--expert-slot-limit", type=int,
                     help="map qwen4exp experts and cap requested largest-blob slots within the shared memory budget")
+    ap.add_argument("--spec", type=int, default=0, choices=(0, *range(2, 9)),
+                    help="verification window for an embedded qwen4exp next-n drafter (default off)")
     ap.add_argument("--pool-affinity", choices=("auto", "p-cores"),
                     help="size the native CPU expert pool automatically or from performance cores")
     ap.add_argument("--gguf-batch-size", type=int, choices=(512, 1024, 2048),
@@ -200,7 +213,7 @@ def main():
     stop = threading.Event()
     LOG.info("starting context=%d", a.ctx_size)
     with loading():
-        service = load(a.model.resolve(strict=True), a.ctx_size, a.expert_slot_limit, a.gguf_batch_size, a.pool_affinity)
+        service = load(a.model.resolve(strict=True), a.ctx_size, a.expert_slot_limit, a.gguf_batch_size, a.pool_affinity, a.spec)
     service.audit = audit
     router = Router([service])
     try:

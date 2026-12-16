@@ -69,11 +69,14 @@ def main():
     change.add_argument("--adaptive", action="store_true")
     change.add_argument("--p-cores", action="store_true")
     ap.add_argument("--order", choices=("AB", "ABBA"), default="ABBA")
+    ap.add_argument("--spec", type=int, choices=range(2, 9), help="candidate embedded MTP window")
     ap.add_argument("--fixed-pool", action="store_true", help="use adaptive p-cores in both candidate runs")
     ap.add_argument("--cold-pack", type=Path)
     ap.add_argument("--bench-dir", type=Path)
     ap.add_argument("--records", type=int, default=8)
     args = ap.parse_args()
+    if args.spec and not args.fixed_pool:
+        ap.error("--spec requires --fixed-pool")
     if args.fixed_pool and not args.candidate:
         ap.error("--fixed-pool requires --candidate")
     if args.slots <= 0:
@@ -106,10 +109,16 @@ def main():
 
         affinity = "p-cores" if args.fixed_pool or (args.p_cores and arm == "B") else None
         row["affinity"] = affinity or "auto"
+        spec = args.spec if args.spec and arm == "B" else 0
+        row["spec"] = spec
         row.update(run(package, args.model, log, start_code=launch_code(count, adapt, affinity),
-                       on_ready=ready,
+                       launcher_args=["--spec", str(spec)] if spec else [], on_ready=ready,
                        after_chat=lambda url: row.update(decode=decode(url, args.records)) if args.bench_dir else None))
         text = log.read_text()
+        if spec:
+            row["drafts"] = re.findall(r"drafts accepted (\d+) of (\d+)", text)
+            if not row["drafts"] or not int(row["drafts"][-1][1]):
+                raise RuntimeError(f"no verified MTP drafts in {log}")
         row["warm_s"] = float(re.search(r"\(both read\) in ([.\d]+) s", text)[1])
         row["placement"] = re.search("experts live in VRAM .*", text)[0]
         row["hit_rates"] = re.findall(r"decode expert cache hit rate: [0-9.]+% \(\d+ hits / \d+ lookups\)", text)
