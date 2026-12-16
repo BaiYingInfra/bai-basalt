@@ -69,3 +69,13 @@ scheduling. These experiments are outside the 0.7.3 distribution.
 ```sh
 ./python/bin/python3 -IBu "$T/check_pipeline.py" "$MODEL"
 ```
+
+## CUDA scheduling on GB10
+
+The experimental service accepts `--kv-pool N` for qwen4exp, with
+`1 <= N <= --ctx-size`. This holds pages at startup and still permits elastic
+growth. Omit it to keep on-demand allocation. A single integrated GPU with
+one serving slot may use spare pages to back up to 1024 additional cells.
+This does not change the context limit. Budget the reservation alongside
+the expert cache and any embedded drafter. The libllama adapter rejects
+this flag. See [cross-stream checks and model runs](results/20261216-cuda-kv/README.md).

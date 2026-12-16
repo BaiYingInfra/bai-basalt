@@ -1,0 +1,2 @@
+granule=2097152 pending_ms=0 cycles=32 map_before_completion=0 median_us=48.62 p95_us=79.31
+granule=2097152 pending_ms=10 cycles=32 map_before_completion=32 median_us=222.01 p95_us=265.20

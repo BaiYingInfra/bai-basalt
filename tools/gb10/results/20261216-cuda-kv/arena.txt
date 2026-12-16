@@ -1,0 +1,7 @@
+oldarena kv arena: whole pages backed and zeroed on demand, given back past the cut, addresses fixed, mappings on a grid, a floor's pages kept
+arena kv arena: whole pages backed and zeroed on demand, given back past the cut, addresses fixed, mappings on a grid, a floor's pages kept
+arena kv arena: whole pages backed and zeroed on demand, given back past the cut, addresses fixed, mappings on a grid, a floor's pages kept
+oldarena kv arena: whole pages backed and zeroed on demand, given back past the cut, addresses fixed, mappings on a grid, a floor's pages kept
+pool_floor_room_test: ok
+kv_reservoir_test: ok
+elastic_array_test: ok

@@ -1,0 +1,5 @@
+pooled=0 table=0 cycles=32 map_device_fences=0 contents=ok
+pooled=0 table=1 cycles=32 map_device_fences=32 contents=ok
+pooled=1 table=0 cycles=32 map_device_fences=0 contents=ok
+pooled=1 table=1 cycles=32 map_device_fences=32 contents=ok
+floor_page_creates=2 floor_page_releases=2
