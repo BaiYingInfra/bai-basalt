@@ -4,7 +4,6 @@
 #include "basalt/models/qwen4exp/prefill/prefill.hpp"
 #include "basalt/models/qwen4exp/decode/mtp.hpp"
 #include "basalt/core/progress.hpp"
-#include "basalt/core/gpu_mem_info.hpp"
 #include "basalt/core/on_device.hpp"
 #include "basalt/kernels/cpu/expert_layout.hpp"
 #include "basalt/models/qwen4exp/geometry.hpp"
@@ -42,9 +41,7 @@ struct Stager {
     // are copied from `src`
     struct Job { const uint8_t* src; size_t bytes; int fd = -1; uint64_t off = 0; };
     // reader threads for the file-backed jobs: each blocks in its read, so the threads are the reads in flight
-    // Integrated devices share memory bandwidth with the launch thread and
-    // GPU. Limit concurrent file reads without changing the pinned ring.
-    int io_threads = 16;
+    static constexpr int kIoThreads = 16;
     std::vector<uint8_t*> buf;
     std::vector<char> pinned;
     std::vector<std::vector<uint8_t>> pageable;   // the fallback when no more RAM can be pinned
@@ -66,7 +63,6 @@ struct Stager {
 
     bool init(size_t blob_bytes, int nthreads) {
         cudaGetDevice(&device);
-        if (core::current_device_unified_memory()) io_threads = 8;
         buf.assign((size_t) kRing, nullptr);
         pinned.assign((size_t) kRing, 0);
         dma_done.assign((size_t) kRing, nullptr);
@@ -169,7 +165,7 @@ struct Stager {
             if (jobs[i].fd >= 0) any_file = true;
             else if (i < kAhead) basalt::platform::advise_willneed(jobs[i].src, jobs[i].bytes);
         }
-        while (any_file && (int) threads.size() < io_threads) threads.emplace_back([this] { work(); });
+        while (any_file && (int) threads.size() < kIoThreads) threads.emplace_back([this] { work(); });
         abort.store(false, std::memory_order_relaxed);
         issued.store(0);
         ++gen;
