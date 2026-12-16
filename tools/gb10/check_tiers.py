@@ -69,10 +69,13 @@ def main():
     change.add_argument("--adaptive", action="store_true")
     change.add_argument("--p-cores", action="store_true")
     ap.add_argument("--order", choices=("AB", "ABBA"), default="ABBA")
+    ap.add_argument("--fixed-pool", action="store_true", help="use adaptive p-cores in both candidate runs")
     ap.add_argument("--cold-pack", type=Path)
     ap.add_argument("--bench-dir", type=Path)
     ap.add_argument("--records", type=int, default=8)
     args = ap.parse_args()
+    if args.fixed_pool and not args.candidate:
+        ap.error("--fixed-pool requires --candidate")
     if args.slots <= 0:
         ap.error("slots must be positive")
     if args.bench_dir:
@@ -85,7 +88,7 @@ def main():
     for i, arm in enumerate(args.order, 1):
         package = packages[arm]
         binary = binaries[package]
-        adapt = int(args.p_cores or (args.adaptive and arm == "B"))
+        adapt = int(args.fixed_pool or args.p_cores or (args.adaptive and arm == "B"))
         count = 4096 if arm == "A" else args.slots
         log = args.output / f"{i}{arm}.log"
         if args.cold_pack:
@@ -101,7 +104,7 @@ def main():
             row.update(read_io(proc))
             row["system_delta"] = {k: v - before[k] for k, v in counters().items()}
 
-        affinity = "p-cores" if args.p_cores and arm == "B" else None
+        affinity = "p-cores" if args.fixed_pool or (args.p_cores and arm == "B") else None
         row["affinity"] = affinity or "auto"
         row.update(run(package, args.model, log, start_code=launch_code(count, adapt, affinity),
                        on_ready=ready,
