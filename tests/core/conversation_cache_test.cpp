@@ -1,8 +1,29 @@
 #include "conversation_cache_fixture.hpp"
+#include "basalt/core/untiered_park.hpp"
 
 using namespace conversation_cache_test;
 
 int run_conversation_cache_test() {
+    for (size_t n = 1; n <= 65536; n = n * 2 + 1) {
+        ConversationCache cache(0, 1);
+        auto& pool = cache.segment_pool();
+        const std::vector<size_t> sizes{n, n};
+        for (bool planned : {false, true}) {
+            cache.put_slot(image({1, 2, 3}), 1);
+            ConversationPrefault reserve({n + 4096, n + 4096, n + 65537}, cache.prefault_counter());
+            while (reserve.fill_one([](size_t) { return true; })) {}
+            reserve.close(&pool);
+            bool dropped = false;
+            const auto credit = untiered_park_credit(cache, 0, 2*n + 4096, planned ? &sizes : nullptr, dropped);
+            check(dropped && !cache.slot_size(), "replace only one parked image");
+            check(credit == (planned ? 2*n : 0), "prefault admission excludes tail slack");
+            check(pool.bytes() == (planned ? 2*(n + 4096) : 0), "keep only matching tails when no full segment fits");
+            ConversationBuffer a, b;
+            a.resize_for_overwrite(n, &pool);
+            b.resize_for_overwrite(n, &pool);
+            check(!pool.bytes(), "the next capture consumes both tails");
+        }
+    }
     {
         constexpr size_t tail = 8192, cap = 4 * tail;
         ConversationCache cache(cap, 4);

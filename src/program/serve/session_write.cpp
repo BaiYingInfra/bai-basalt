@@ -1,6 +1,7 @@
 // src/program/serve/session_write.cpp - the session server's writes of a conversation: its capture, the streamed write
 // and the one beside the slots' windows, parking, the slots' copies and the checkpoints.
 #include "card_kv.hpp"
+#include "basalt/core/untiered_park.hpp"
 #include "session_runtime.hpp"
 
 #include <cstdint>
@@ -336,16 +337,21 @@ bool SessionRuntime::park_untiered() {
     const size_t cells = session().park_cells_bytes((int64_t) live.size(), full_segments);
     size_t est = session().running_bytes() + cells + live.size() * sizeof(int32_t) + live_imgs.size() * sizeof(ImgKey);
     for (const ConvCheckpoint& c : checks) est += c.bytes();
+    const bool planned = o.conversation_cache_prefault_mib > 0;
+    std::vector<size_t> plan;
+    if (planned) {
+        finish_park_prefault(true);
+        plan = session().park_prefault_sizes((int64_t) live.size());
+    }
     est += park_prefault_inflight_bytes();   // cancellation can leave a segment in flight
     const uint64_t floor = untiered_park_floor();
     auto& pool = conversations->segment_pool();
-    constexpr size_t segment = basalt::core::ConversationBuffer::segment_bytes;
-    const size_t target = std::min(full_segments, est / segment);
-    pool.trim(target, /*reclaim_heap=*/false);
-    const bool dropped = conversations->drop_untiered_park(target * segment);
+    bool dropped = false;
+    const size_t credit = basalt::core::untiered_park_credit(*conversations, full_segments, est,
+                                                            planned ? &plan : nullptr, dropped);
     // Reuse the freed heap for the incoming image. On admission failure
     // capture_admit_shedding trims and checks the memory floor again.
-    if ((!pool.bytes() || !capture_admit(est - pool.bytes(), floor)) && !capture_admit_shedding(est, floor)) {
+    if ((!credit || !capture_admit(est - credit, floor)) && !capture_admit_shedding(est, floor)) {
         basalt::platform::release_free_heap();
         if (dropped) report_conversations();
         else report_park_pool();
