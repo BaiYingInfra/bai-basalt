@@ -1,8 +1,11 @@
 """Idle gate checks. Run from tools/gb10 with the host's psutil."""
+from pathlib import Path
+import sys
 import unittest
 from unittest.mock import Mock, patch
 
-from check_uma import activity, busy, quiet
+with patch.object(sys, "path", [str(Path(__file__).resolve().parent), *sys.path]):
+    from check_uma import activity, busy, quiet
 
 
 class IdleTests(unittest.TestCase):

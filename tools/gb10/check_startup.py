@@ -13,8 +13,10 @@ clock = time.monotonic
 
 
 # Override native options only inside the test process. Keep the packaged service and HTTP entry.
-def launch_code(slots=4096, adapt=0, affinity=None, *, ple_ram=False, skip_short_park=False):
+def launch_code(slots=4096, adapt=0, affinity=None, *, ple_ram=False, skip_short_park=False, prefault_mib=0):
     options = ["--mmap-experts", "--expert-cache", str(slots), "--adapt-every", str(adapt)]
+    if prefault_mib:
+        options += ["--conversation-cache-prefault-mib", str(prefault_mib)]
     if ple_ram:
         options += ["--ple-io", "ram"]
     if skip_short_park:
