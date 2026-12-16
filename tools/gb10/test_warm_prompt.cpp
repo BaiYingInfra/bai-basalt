@@ -9,10 +9,10 @@ int main() {
             const auto [x, y] = warm_prompt_sizes(chunk, context, true);
             assert(a == std::min(chunk + 1, context - 2));
             assert(b == std::min(chunk / 2 + 257, context - 2));
-            assert(x > 1 && x <= a && x <= 33);
-            assert(y > 1 && y <= b && y <= 17);
-            assert(x == a || x == 33);
-            assert(y == b || y == 17);
+            assert(x > 1 && x <= a && x <= 257);
+            assert(y > 1 && y <= b && y <= 129);
+            assert(x == a || x == 257);
+            assert(y == b || y == 129);
         }
     }
 }

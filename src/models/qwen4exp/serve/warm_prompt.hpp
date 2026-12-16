@@ -13,7 +13,7 @@ constexpr std::pair<int64_t, int64_t> warm_prompt_sizes(int64_t chunk, int64_t c
     const int64_t first = std::min(chunk + 1, cap);
     const int64_t second = std::min(chunk / 2 + 257, cap);
     if (!mapped_unified_slot) return {first, second};
-    return {std::min<int64_t>(first, 33), std::min<int64_t>(second, 17)};
+    return {std::min<int64_t>(first, 257), std::min<int64_t>(second, 129)};
 }
 
 }  // namespace basalt::models::qwen4exp::serve
