@@ -60,6 +60,8 @@ class ServiceProperties(unittest.TestCase):
                 gguf.return_value.metadata = {"general.architecture": arch}
                 with self.assertRaisesRegex(ValueError, "qwen4exp"):
                     load("model", 8192, 2048)
+                with self.assertRaisesRegex(ValueError, "qwen4exp"):
+                    load("model", 8192, pool_affinity="p-cores")
 
     def test_all_shards_participate_in_cache_identity(self):
         with TemporaryDirectory() as root:
@@ -131,6 +133,24 @@ class ServiceProperties(unittest.TestCase):
             gguf.return_value.metadata = {"general.architecture": "qwen4exp"}
             with self.assertRaisesRegex(ValueError, "libllama"):
                 load("model", 8192, gguf_batch=2048)
+
+    def test_native_pool_setting_preserves_placement_and_auto_calibration(self):
+        with patch("serve.gb10.GGUFFile") as gguf, patch("serve.gb10.pack") as pack, \
+                patch("serve.gb10.Tokenizer"), patch("serve.gb10.dialect_for"), \
+                patch("serve.gb10.chat_protocol"), patch("serve.gb10.ProcessEngine") as proc, \
+                patch("serve.gb10.Service"), patch("serve.gb10.psutil.virtual_memory") as mem:
+            gguf.return_value.metadata = {"general.architecture": "qwen4exp", "tokenizer.chat_template": "",
+                                          "qwen4exp.block_count": 40, "qwen4exp.expert_count": 256,
+                                          "qwen4exp.expert_used_count": 8}
+            mem.return_value.available = 60 << 30
+            pack.return_value.stat.return_value.st_size = 33 << 30
+            for mode in [None, "auto", "p-cores"]:
+                load("model", 8192, 4096, pool_affinity=mode)
+                args = proc.call_args.args[1]
+                self.assertEqual(args[args.index("--expert-cache") + 1], "4096")
+                self.assertEqual("--pool-affinity" in args, mode == "p-cores")
+                if mode == "p-cores":
+                    self.assertEqual(args[-2:], ["--pool-affinity", mode])
 
     def test_dialects_and_end_tokens(self):
         self.assertEqual(dialect_for("qwen4exp", protocol="qwen4").name, "qwen4")
