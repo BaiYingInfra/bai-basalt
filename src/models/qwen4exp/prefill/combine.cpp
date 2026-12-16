@@ -28,6 +28,8 @@ bool Prefill::Run::Chunk::Experts::finish() {
     if (!(l == 0 && ple_on)) copy_ahead(l + 1);   // layer 1's upload of its PLE rows goes first
     if (fp4_fused_l && fp4::tma_fits((int) N, (int) FF)) {
         m.comb = HcCombine{reinterpret_cast<const uint16_t*>(m.Dm), m.slot_dev, m.w, m.shared, m.sg, (int) K};   // the layer's hc write sums it
+    } else if (m.unified && (K == 8 || K == 10)) {
+        m.comb = HcCombine{nullptr, m.slot_dev, m.w, m.shared, m.sg, (int) K, m.Dm};
     } else {
         moe_combine(m.Dm, m.slot_dev, m.w, m.shared, m.sg, m.bo, T, K, m.cs);
     }

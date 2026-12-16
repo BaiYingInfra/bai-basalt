@@ -407,7 +407,8 @@ constexpr int HR_V = N / 8, HR_P = (HR_V + 255) / 256;
 static_assert(N % 8 == 0 && HC * 8 == 32, "hc_read groups");
 // COMB: bo is not stored but summed here, once per token into shared memory, from the routed experts' BF16 rows and
 // the shared expert's gated output, element for element as moe_combine16_kernel sums them (the same bits).
-template <bool WRITE, bool COMB, bool F8>
+// K32: same ordered FP32 reduction and BF16 rounding as moe_combine_kernel.
+template <bool WRITE, bool COMB, bool F8, int K32 = 0>
 __global__ void __launch_bounds__(256 * HC) hc_read_kernel(uint16_t* __restrict__ R, const uint16_t* __restrict__ bo,
                                                            float* inj, const float* __restrict__ w,
                                                            const uint16_t* __restrict__ wi, float eps,
@@ -427,7 +428,19 @@ __global__ void __launch_bounds__(256 * HC) hc_read_kernel(uint16_t* __restrict_
         const int i = gt + p * 256;
         if (i < HR_V) ur[p] = *reinterpret_cast<const uint4*>(r + i * 8);
     }
-    if (COMB) {
+    if constexpr (K32 != 0) {
+        const float gsh = sigm(cb.sg[t]);
+        for (int d = threadIdx.x; d < N; d += 256 * HC) {
+            float sum = 0.f;
+#pragma unroll
+            for (int k = 0; k < K32; ++k) {
+                const int64_t pick = t * K32 + k;
+                sum = fmaf(cb.w[pick], cb.rows32[(int64_t) cb.slot[pick] * N + d], sum);
+            }
+            sh_bo[d] = bfv(bf(sum + bfv(cb.shared[t * N + d]) * gsh));
+        }
+        __syncthreads();
+    } else if (COMB) {
         // two values a thread (one 4-byte read of each pick's row), every pick's read in flight at once; the sum over
         // the picks in order, per element, as moe_combine16_kernel
         constexpr int KMAX = 16;

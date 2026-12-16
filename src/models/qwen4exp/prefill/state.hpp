@@ -47,8 +47,9 @@ struct Prefill::Impl {
     // mixed holds the FFN half's rows: the int8 hc path writes only their 16-bit images there (the FP4 experts quantize
     // mixed_h), and a reader of the FP32 rows widens mixed_h first (mixed32())
     bool mixed32_ok = true;
-    // the MoE half's combine, left to the next hc read (hc_read's cb) instead of written to bo; comb.Dm null: none
+    // the MoE half's combine, left to the next hc read (hc_read's cb) instead of written to bo; empty when inactive
     HcCombine comb;
+    bool unified = false;
     float* mixed32(int64_t T, void* stream);
     // the BF16 hyper-connection matrices' rows (a pack without int8 or FP8 ones): the normed rows' BF16 image, the
     // bottleneck's, the gated rows

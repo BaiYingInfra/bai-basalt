@@ -57,6 +57,8 @@ struct HcCombine {
     const uint16_t* shared = nullptr;   ///< BF16 rows
     const float* sg = nullptr;
     int k = 0;
+    const float* rows32 = nullptr;   ///< FP32 routed rows instead of Dm for the integrated path
+    bool active() const { return Dm || rows32; }
 };
 void hc_read(uint16_t* R, const uint16_t* bo, float* inj, const float* w_norm, const uint16_t* w_inj, float eps, float* rs,
              uint16_t* xn16, int8_t* xq, float* xs, int64_t T, void* stream, const HcCombine* cb = nullptr);

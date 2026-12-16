@@ -153,17 +153,19 @@ bool Prefill::Run::Chunk::layer(int64_t l) {
             if (wdn->fp8_scales != nullptr)
                 hc_read_f8(m.Rb, m.bo, m.inj, (const float*) wnn->data, (const uint16_t*) win->data, EPS, m.grs,
                            (uint8_t*) m.gemm.i8_plane(), i8::plane_scales(m.gemm.i8_plane(), T, D), T, m.cs,
-                           m.comb.Dm != nullptr ? &m.comb : nullptr);
+                           m.comb.active() ? &m.comb : nullptr);
             else if (wdn->i8 == nullptr)   // BF16 matrices: the BF16 image of the normed rows
                 hc_read(m.Rb, m.bo, m.inj, (const float*) wnn->data, (const uint16_t*) win->data, EPS, m.grs, m.xn16,
-                        nullptr, nullptr, T, m.cs, m.comb.Dm != nullptr ? &m.comb : nullptr);
+                        nullptr, nullptr, T, m.cs, m.comb.active() ? &m.comb : nullptr);
             else
                 hc_read(m.Rb, m.bo, m.inj, (const float*) wnn->data, (const uint16_t*) win->data, EPS, m.grs, nullptr,
                         (int8_t*) m.gemm.i8_plane(), i8::plane_scales(m.gemm.i8_plane(), T, D), T, m.cs,
-                        m.comb.Dm != nullptr ? &m.comb : nullptr);
+                        m.comb.active() ? &m.comb : nullptr);
             normed = true;
         } else {
-            if (m.comb.Dm != nullptr)
+            if (m.comb.rows32 != nullptr)
+                moe_combine(m.comb.rows32, m.comb.slot, m.comb.w, m.comb.shared, m.comb.sg, m.bo, T, m.comb.k, m.cs);
+            else if (m.comb.Dm != nullptr)
                 moe_combine16(m.comb.Dm, m.comb.slot, m.comb.w, m.comb.shared, m.comb.sg, m.bo, T, m.comb.k, m.cs);
             gr_write(m.Rb, m.bo, m.inj, T, m.cs);
         }

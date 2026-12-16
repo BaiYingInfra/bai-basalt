@@ -64,11 +64,12 @@ bool Prefill::Run::Chunk::Experts::fused() {
         } else {
             fused::experts(b, (int) m.g->n_expert, T * K, m.GU, m.Xq, m.src_dev, m.H, m.Dm, m.cs);
         }
-        for (size_t kk = k0; kk < k; ++kk) {
-            cudaEventRecord(m.used[kk % (size_t) m.ring], m.cs);
-            m.used_of[kk % (size_t) m.ring] = (int) (kk % (size_t) m.ring);
-        }
         if (k > k0) {
+            // A whole batch retires together. The last slot is reused last
+            // in ring order, after all waits on this event have been issued.
+            const int rel = (int) ((k - 1) % (size_t) m.ring);
+            cudaEventRecord(m.used[rel], m.cs);
+            for (size_t kk = k0; kk < k; ++kk) m.used_of[kk % (size_t) m.ring] = rel;
             consumed = k;
             give_back(consumed);
         }
