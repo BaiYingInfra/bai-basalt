@@ -1,0 +1,30 @@
+MiniCPM5-15B-A2.5B-Q4_K_M.gguf
+v0.7.3
+first ready
+first chat 4 stop
+first stream 4 stop
+first stream 4 stop
+first stream 4 stop
+first stream 4 stop
+first stream 4 stop
+Qwen3.6-35B-A3B-UD-Q4_K_M.gguf
+v0.7.3
+first ready
+first chat 4 stop
+first stream 4 stop
+first stream 4 stop
+first stream 4 stop
+first stream 4 stop
+first stream 4 stop
+Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf
+v0.7.3
+first requested_slots 4096
+first ready
+first chat 4 stop
+first stream 4 stop
+Qwen3.8-Flash-Next-UD-IQ3_XXS-00001-of-00004.gguf
+v0.7.3
+first requested_slots 4096
+first ready
+first chat 4 stop
+first stream 4 stop

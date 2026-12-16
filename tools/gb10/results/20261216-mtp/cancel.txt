@@ -1,0 +1,2 @@
+MiniCPM5-15B-A2.5B-Q4_K_M.gguf cancel 1/2/3/7/15, sampler switch and close passed f57e5ea2c00e541ae2c6a53a7ff8eda7b0a99af97821353546968159f7218c90
+Qwen3.6-35B-A3B-UD-Q4_K_M.gguf cancel 1/2/3/7/15, sampler switch and close passed aa8a5414ca6251d6a00cd3c8fdccf77b7f001f2cc1b19ec831eef2eb9bba7d4f

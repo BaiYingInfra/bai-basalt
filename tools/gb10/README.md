@@ -44,3 +44,28 @@ the same build. The prefill batch is now part of the gguf_open ABI.
 
 See the experiment report for diagnostic arguments, raw measurements and
 limitations. These changes are outside the published 0.7.3 package.
+
+## Experimental scheduling and embedded next-n weights
+
+The [GB10 measurements](results/20261216-mtp/README.md) cover the native
+expert ring, fused prefill reduction, MTP verification and libllama
+scheduling. These experiments are outside the 0.7.3 distribution.
+
+- Text input remains local GGUF. An optional verification window uses a
+  qwen4exp GGUF with exactly one compatible embedded next-n block. It
+  creates a separate cache entry and uses the upstream MTP converter.
+  The temporary BF16 representation needs additional free disk space.
+  The ordinary pack is left intact. Suffix drafting is disabled in this
+  experiment. No external drafter is fetched.
+- GPU pre-submission is disabled by default. The diagnostic bridge can
+  enqueue one greedy step while the HTTP service emits a fragment. It
+  drains pending work before sampler changes, reset and destruction.
+  Python and the C++ bridge must come from the same build.
+- To replay cancellation and sampling checks on the real CUDA bridge,
+  run the following from an extracted experimental package. Pass the
+  absolute path of the script in the optimization checkout and a local
+  MiniCPM5 or Qwen3.6 GGUF.
+
+```sh
+./python/bin/python3 -IBu "$T/check_pipeline.py" "$MODEL"
+```

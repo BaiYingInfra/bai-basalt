@@ -1,0 +1,7 @@
+Initial --spec 4 trial (before a3320267a). The injected launcher omitted the flag.
+The candidate process opened the ordinary pack with --spec 0.
+The comparison aborted after B1. Not included in ABBA results.
+drafts accepted 0 of 0
+drafts accepted 0 of 0
+drafts accepted 0 of 0
+RuntimeError: no verified MTP drafts in .output/gb10-mtp/spec4/2B.log
