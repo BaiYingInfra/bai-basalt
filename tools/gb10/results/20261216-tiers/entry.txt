@@ -1,0 +1,21 @@
+v0.7.3
+Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf
+v0.7.3
+first requested_slots 2048
+first ready
+first chat 4 stop
+first stream 4 stop
+Qwen3.8-Flash-Next-UD-IQ3_XXS-00001-of-00004.gguf
+v0.7.3
+first requested_slots 2048
+first ready
+first chat 4 stop
+first stream 4 stop
+basalt generate: expert cache 2392 slots, 4.39 GiB of VRAM; policy is
+basalt generate: experts live in VRAM 4.4 GiB (23%), peer GPU 0.0 GiB (0%), RAM 0.0 GiB (0%), file (SSD) 14.4 GiB (77%); 18.8 GiB in all
+2026-12-16 09:53:50,716 WARNING run=2320729 request=4bebd6294951 status=400 elapsed_ms=1
+2026-12-16 09:53:53,094 INFO run=2320729 stopped
+basalt generate: expert cache 2636 slots, 5.08 GiB of VRAM; policy is
+basalt generate: experts live in VRAM 5.1 GiB (11%), peer GPU 0.0 GiB (0%), RAM 0.0 GiB (0%), file (SSD) 41.8 GiB (89%); 46.8 GiB in all
+2026-12-16 09:54:34,091 WARNING run=2321928 request=35271916b0c5 status=400 elapsed_ms=1
+2026-12-16 09:54:37,249 INFO run=2321928 stopped
