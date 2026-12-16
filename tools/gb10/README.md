@@ -25,3 +25,22 @@ limit nor a guarantee of faster startup. A smaller cache can increase reads
 and change where expert math runs, including its rounding. Keep automatic
 adaptation enabled when evaluating the normal service. To smoke-test the
 option, append the same argument to `tools/gb10/test_package.py`.
+
+## GB10 prefill and decode experiments
+
+The [single-stream comparisons](results/20261216-speed/README.md) use
+experimental builds only. Keep the Python adapter and libbasalt_gguf.so from
+the same build. The prefill batch is now part of the gguf_open ABI.
+
+- The native qwen4exp worker-count experiment uses a fixed initial expert
+  budget with adaptive placement. The p-cores mode sizes the pool from the
+  detected performance cores. It does not pin individual threads. Omitting
+  the option preserves the native calibration.
+- The CUDA libllama bridge requests one output on the last prefill chunk,
+  then one per decode step. Only penalty-free greedy requests are eligible
+  for backend sampling. The default chunk size stays at 512 tokens.
+  Larger chunks can change the greedy answer. The 1024-token case was
+  checked for chunk boundaries only.
+
+See the experiment report for diagnostic arguments, raw measurements and
+limitations. These changes are outside the published 0.7.3 package.

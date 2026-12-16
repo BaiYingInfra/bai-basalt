@@ -1,0 +1,2 @@
+Qwen3.8-Flash-Next-UD-IQ3_XXS-00001-of-00004.gguf layers 48 active 10 sum_blob_bytes 98227200 routed_bytes_per_token 982272000
+Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf layers 40 active 8 sum_blob_bytes 78708736 routed_bytes_per_token 629669888

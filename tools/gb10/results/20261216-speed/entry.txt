@@ -1,0 +1,40 @@
+MiniCPM5-15B-A2.5B-Q4_K_M.gguf
+v0.7.3
+first ready
+first chat 4 stop
+first stream 4 stop
+first stream 4 stop
+first stream 4 stop
+first stream 4 stop
+first stream 4 stop
+Qwen3.6-35B-A3B-UD-Q4_K_M.gguf
+v0.7.3
+first ready
+first chat 4 stop
+first stream 4 stop
+first stream 4 stop
+first stream 4 stop
+first stream 4 stop
+first stream 4 stop
+Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf
+v0.7.3
+first requested_slots 4096
+first ready
+first chat 4 stop
+first stream 4 stop
+Qwen3.8-Flash-Next-UD-IQ3_XXS-00001-of-00004.gguf
+v0.7.3
+first requested_slots 4096
+first ready
+first chat 4 stop
+first stream 4 stop
+2026-12-16 10:35:21,863 WARNING run=2363788 request=7cab7d606224 status=400 elapsed_ms=1
+2026-12-16 10:35:24,706 INFO run=2363788 stopped
+2026-12-16 10:35:39,858 WARNING run=2363933 request=381950ebda44 status=400 elapsed_ms=1
+2026-12-16 10:35:42,437 INFO run=2363933 stopped
+basalt generate: hybrid CPU detected (10 P-cores / 10 threads, 10 E-cores), pool workers: 9, affinity: p-cores
+2026-12-16 10:35:57,851 WARNING run=2364131 request=a0588333fa5a status=400 elapsed_ms=1
+2026-12-16 10:35:59,974 INFO run=2364131 stopped
+basalt generate: hybrid CPU detected (10 P-cores / 10 threads, 10 E-cores), pool workers: 9, affinity: p-cores
+2026-12-16 10:36:43,960 WARNING run=2364592 request=b444040c487a status=400 elapsed_ms=1
+2026-12-16 10:36:49,178 INFO run=2364592 stopped
