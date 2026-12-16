@@ -8,6 +8,7 @@
 #include "basalt/models/qwen4exp/shared_names.hpp"
 #include "../../../program/serve/session_engine.hpp"
 #include "session.hpp"
+#include "warm_prompt.hpp"
 
 namespace basalt::models::qwen4exp::serve {
 
@@ -232,8 +233,9 @@ void Engine::warm_prompt_path(Session& s) {
         std::string ke;
         return kv_release(slot_state(0), cells0, ke) && ok;   // the slot's cells back to what the start gave it
     };
-    const int64_t cap = o.max_context - 2;   // (the slot's cells end there)
-    const int64_t n1 = std::min<int64_t>(o.prefill_chunk + 1, cap), n2 = std::min<int64_t>(o.prefill_chunk / 2 + 257, cap);
+    const bool mapped_unified_slot = o.batch == 1 && o.peer_device < 0 && o.mmap_experts &&
+                                     !o.resident_cpu_experts && basalt::core::current_device_unified_memory();
+    const auto [n1, n2] = warm_prompt_sizes(o.prefill_chunk, o.max_context, mapped_unified_slot);
     const bool a = pass(n1);
     const bool b = pass(n2);
     drive.d.usage = usage;
