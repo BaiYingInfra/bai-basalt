@@ -81,7 +81,7 @@ class ServiceProperties(unittest.TestCase):
 
     def test_prefill_is_bounded_and_resets_each_request(self):
         lib = Mock()
-        lib.gguf_step.return_value = 42
+        lib.gguf_step.return_value = lib.gguf_decode.return_value = 42
         with patch("serve.engine.gguf.library", return_value=lib):
             engine = GgufEngine("weights", 4096)
         cancel = threading.Event()
@@ -92,8 +92,9 @@ class ServiceProperties(unittest.TestCase):
             lib.gguf_begin.assert_called_once()
             calls = lib.gguf_step.call_args_list
             self.assertTrue(all(1 <= c.args[2] <= 512 for c in calls))
-            self.assertEqual([i for c in calls for i in c.args[1]], prompt + [42, 42])
-            self.assertEqual(sum(c.args[-1] for c in calls), 3)
+            self.assertEqual([i for c in calls for i in c.args[1]], prompt)
+            self.assertEqual(sum(c.args[-1] for c in calls), 1)
+            self.assertEqual([c.args[1:] for c in lib.gguf_decode.call_args_list], [(42, True), (42, False)])
         with self.assertRaises(EngineError):
             list(engine.generate(prompt, 4, {}, cancel))
         cancel.set()
@@ -108,7 +109,7 @@ class ServiceProperties(unittest.TestCase):
         for batch in [512, 1024, 2048]:
             for context in [512, 768, 1024, 8192]:
                 lib = Mock()
-                lib.gguf_step.return_value = 17
+                lib.gguf_step.return_value = lib.gguf_decode.return_value = 17
                 with patch("serve.engine.gguf.library", return_value=lib):
                     engine = GgufEngine("model", context, batch)
                 width = min(batch, context)
@@ -120,9 +121,10 @@ class ServiceProperties(unittest.TestCase):
                     ids = list(range(n))
                     self.assertEqual(list(engine.generate(ids, 2, {}, threading.Event())), [17, 17])
                     chunks = [c.args for c in lib.gguf_step.call_args_list]
-                    self.assertEqual([i for c in chunks for i in c[1]], ids + [17])
+                    self.assertEqual([i for c in chunks for i in c[1]], ids)
                     self.assertTrue(all(0 < c[2] <= width for c in chunks))
-                    self.assertEqual([c[3] for c in chunks], [False] * ((n-1) // width) + [True, True])
+                    self.assertEqual([c[3] for c in chunks], [False] * ((n-1) // width) + [True])
+                    lib.gguf_decode.assert_called_once_with(engine.handle, 17, False)
                 engine.close()
 
     def test_batch_option_rejects_invalid_sizes_and_native_backend(self):
@@ -151,6 +153,27 @@ class ServiceProperties(unittest.TestCase):
                 self.assertEqual("--pool-affinity" in args, mode == "p-cores")
                 if mode == "p-cores":
                     self.assertEqual(args[-2:], ["--pool-affinity", mode])
+
+    def test_decode_pipeline_stops_at_budget_or_cancellation(self):
+        lib = Mock()
+        lib.gguf_step.return_value = 7
+        lib.gguf_decode.side_effect = lambda handle, token, more: token + 1
+        with patch("serve.engine.gguf.library", return_value=lib):
+            engine = GgufEngine("model", 512)
+        for budget in (1, 2, 3, 17):
+            for stop in range(1, budget + 1):
+                lib.reset_mock()
+                cancel = threading.Event()
+                actual = []
+                for token in engine.generate([42], budget, {}, cancel):
+                    actual.append(token)
+                    if len(actual) == stop:
+                        cancel.set()
+                self.assertEqual(actual, list(range(7, 7 + stop)))
+                self.assertEqual([c.args[1:] for c in lib.gguf_decode.call_args_list],
+                                 [(7+i, i+2 < budget) for i in range(stop-1)])
+                lib.gguf_begin.assert_called_once()
+        engine.close()
 
     def test_nextn_requires_one_native_layer_and_separate_cache(self):
         with TemporaryDirectory() as root:

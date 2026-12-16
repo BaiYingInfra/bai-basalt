@@ -13,8 +13,11 @@ struct Session {
     llama_sampler *sampler = nullptr;
     int pos = 0;
     bool greedy = false;
+    bool pending = false;  // at most one decode, never a sampled token
+    llama_token pending_input = LLAMA_TOKEN_NULL;
 
     ~Session() {
+        if (pending) llama_synchronize(ctx);
         if (batch) llama_batch_ext_free(batch);
         if (ctx) llama_free(ctx);
         if (sampler) llama_sampler_free(sampler);
@@ -55,6 +58,11 @@ extern "C" void gguf_close(Session *s) { delete s; }
 extern "C" bool gguf_begin(Session *s, float temperature, int top_k, float top_p, float min_p,
                            float repeat, float frequency, float presence, uint32_t seed) noexcept {
     try {
+        // Early stop or cancellation can leave a graph in flight.
+        if (s->pending) {
+            llama_synchronize(s->ctx);
+            s->pending = false;
+        }
         llama_memory_clear(llama_get_memory(s->ctx), true);
         s->pos = 0;
         // Use the backend argmax only for greedy sampling without penalties.
@@ -91,21 +99,56 @@ extern "C" bool gguf_begin(Session *s, float temperature, int top_k, float top_p
     } catch (...) { return false; }
 }
 
+static bool submit(Session *s, const llama_token *ids, int count, bool sample) {
+    if (count < 1 || count > int(llama_n_batch(s->ctx)) || s->pos + count > int(llama_n_ctx(s->ctx))) return false;
+    const auto *vocab = llama_model_get_vocab(s->model);
+    llama_batch_ext_clear(s->batch);
+    for (int i = 0; i < count; ++i) {
+        if (ids[i] < 0 || ids[i] >= llama_vocab_n_tokens(vocab)) return false;
+        int idx = llama_batch_ext_add_token(s->batch, 0, ids[i]);
+        llama_pos pos = s->pos++;
+        llama_batch_ext_set_pos(s->batch, idx, &pos);
+    }
+    if (sample) llama_batch_ext_set_output_logits(s->batch, count - 1, true);
+    if (llama_process(s->ctx, LLAMA_PROCESS_TYPE_DECODE, s->batch)) return false;
+    return true;
+}
+
+static llama_token take(Session *s) {
+    if (s->greedy) {
+        const auto id = llama_get_sampled_token_ith(s->ctx, -1);
+        if (id != LLAMA_TOKEN_NULL) {
+            llama_sampler_accept(s->sampler, id);
+            return id;
+        }
+    }
+    return llama_sampler_sample(s->sampler, s->ctx, -1);
+}
+
 extern "C" int gguf_step(Session *s, const llama_token *ids, int count, bool sample) noexcept {
     try {
-        if (count < 1 || count > int(llama_n_batch(s->ctx)) || s->pos + count > int(llama_n_ctx(s->ctx))) return -1;
-        const auto *vocab = llama_model_get_vocab(s->model);
-        llama_batch_ext_clear(s->batch);
-        for (int i = 0; i < count; ++i) {
-            if (ids[i] < 0 || ids[i] >= llama_vocab_n_tokens(vocab)) return -1;
-            int idx = llama_batch_ext_add_token(s->batch, 0, ids[i]);
-            llama_pos pos = s->pos++;
-            llama_batch_ext_set_pos(s->batch, idx, &pos);
+        if (s->pending || !submit(s, ids, count, sample)) return -1;
+        return sample ? take(s) : 0;
+    } catch (...) { return -1; }
+}
+
+// Start the next graph before Python renders this token and sends the SSE
+// fragment. Only the backend greedy chain has no CPU sampler state to advance.
+// The first prompt result is delivered immediately. Basalt owns the stop set.
+extern "C" int gguf_decode(Session *s, llama_token input, bool more) noexcept {
+    try {
+        if (s->pending) {
+            if (s->pending_input != input) return -1;
+        } else if (!submit(s, &input, 1, true)) {
+            return -1;
         }
-        if (sample) llama_batch_ext_set_output_logits(s->batch, count - 1, true);
-        if (llama_process(s->ctx, LLAMA_PROCESS_TYPE_DECODE, s->batch)) return -1;
-        if (!sample) return 0;
-        // Basalt owns the stop set and finish_reason, including reasoning boundaries.
-        return llama_sampler_sample(s->sampler, s->ctx, -1);
+        const auto token = take(s);
+        s->pending = false;
+        if (more && s->greedy && token >= 0 && !llama_vocab_is_eog(llama_model_get_vocab(s->model), token)) {
+            if (!submit(s, &token, 1, true)) return -1;
+            s->pending_input = token;
+            s->pending = true;
+        }
+        return token;
     } catch (...) { return -1; }
 }

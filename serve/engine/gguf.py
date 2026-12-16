@@ -21,6 +21,8 @@ def library():
     lib.gguf_begin.restype = C.c_bool
     lib.gguf_step.argtypes = [ptr, C.POINTER(C.c_int32), i, C.c_bool]
     lib.gguf_step.restype = i
+    lib.gguf_decode.argtypes = [ptr, C.c_int32, C.c_bool]
+    lib.gguf_decode.restype = i
     return lib
 
 
@@ -78,7 +80,9 @@ class GgufEngine:
                 count += 1
                 yield token
                 if count < max_new and not cancel.is_set():
-                    token = step([token])
+                    token = self.lib.gguf_decode(self.handle, token, count + 1 < max_new)
+                    if token < 0:
+                        raise EngineError("GGUF decode failed")
         finally:
             end = time.monotonic()
             self.last = {"prompt_tokens": len(ids), "generated": count,
