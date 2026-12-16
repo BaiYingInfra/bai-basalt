@@ -1,6 +1,7 @@
 #pragma once
 
 #include "common.hpp"
+#include "file_run.hpp"
 #include "basalt/models/qwen4exp/prefill/prefill.hpp"
 #include "basalt/models/qwen4exp/decode/mtp.hpp"
 #include "basalt/core/progress.hpp"
@@ -34,15 +35,19 @@ using namespace detail;
 // j - kRing (recorded by the launching thread, `issued`) is done.
 struct Stager {
     // the pinned ring's depth: how far the host copies can run ahead of the DMAs of the unpinned experts' blobs
-    int kRing = 32;
+    static constexpr int kRing = 32;
+    static constexpr int tile = 4;
+    static_assert(kRing % tile == 0);
     // how many jobs ahead of the one being copied the OS is asked to read from the file
     static constexpr size_t kAhead = 64;
     // a job whose bytes are only in the model file (fd >= 0) is read into the buffer with pread at `off`; the others
     // are copied from `src`
-    struct Job { const uint8_t* src; size_t bytes; int fd = -1; uint64_t off = 0; };
+    struct Job { const uint8_t* src; size_t bytes; int fd = -1; uint64_t off = 0; int span = 1; };
     // reader threads for the file-backed jobs: each blocks in its read, so the threads are the reads in flight
     static constexpr int kIoThreads = 16;
-    std::vector<uint8_t*> buf;
+    uint8_t* slab = nullptr;
+    size_t stride = 0;
+    std::vector<uint8_t*> buf, data;
     std::vector<char> pinned;
     std::vector<std::vector<uint8_t>> pageable;   // the fallback when no more RAM can be pinned
     std::vector<cudaEvent_t> dma_done;
@@ -61,14 +66,21 @@ struct Stager {
     std::vector<std::thread> threads;
     int device = -1;
 
-    bool init(size_t blob_bytes, int nthreads) {
+    bool init(size_t blob_bytes, int nthreads, bool unified) {
         cudaGetDevice(&device);
         buf.assign((size_t) kRing, nullptr);
         pinned.assign((size_t) kRing, 0);
         dma_done.assign((size_t) kRing, nullptr);
         pageable.resize(kRing);
+        stride = blob_bytes;
+        if (unified && blob_bytes <= SIZE_MAX / (size_t) kRing &&
+            cudaHostAlloc((void**) &slab, blob_bytes * kRing, cudaHostAllocDefault) != cudaSuccess) {
+            cudaGetLastError();
+            slab = nullptr;
+        }
         for (int i = 0; i < kRing; ++i) {
-            pinned[i] = cudaHostAlloc((void**) &buf[i], blob_bytes, cudaHostAllocDefault) == cudaSuccess;
+            if (slab) buf[i] = slab + stride * i;
+            pinned[i] = slab || cudaHostAlloc((void**) &buf[i], blob_bytes, cudaHostAllocDefault) == cudaSuccess;
             if (!pinned[i]) {
                 cudaGetLastError();
                 pageable[(size_t) i].resize(blob_bytes);
@@ -76,6 +88,7 @@ struct Stager {
             }
             if (cudaEventCreateWithFlags(&dma_done[i], cudaEventDisableTiming) != cudaSuccess) return false;
         }
+        data = buf;
         for (int t = 0; t < nthreads; ++t) threads.emplace_back([this] { work(); });
         return true;
     }
@@ -87,8 +100,11 @@ struct Stager {
         const core::OnDevice od(device);
         for (size_t i = 0; i < dma_done.size(); ++i)
             if (dma_done[i]) cudaEventDestroy(dma_done[i]);
-        for (size_t i = 0; i < buf.size(); ++i)
-            if (buf[i] && i < pinned.size() && pinned[i]) cudaFreeHost(buf[i]);
+        if (slab) cudaFreeHost(slab);
+        else {
+            for (size_t i = 0; i < buf.size(); ++i)
+                if (buf[i] && i < pinned.size() && pinned[i]) cudaFreeHost(buf[i]);
+        }
     }
     void work() {
         cudaSetDevice(device);
@@ -105,8 +121,11 @@ struct Stager {
                 const int j = claim(seen);
                 if (j < 0) { active.fetch_sub(1, std::memory_order_acq_rel); break; }
                 const int b = j % kRing;
-                if (j >= kRing)   // job j - kRing's DMA from this buffer is queued
-                    while (!abort.load(std::memory_order_acquire) && issued.load(std::memory_order_acquire) <= j - kRing)
+                const int width = slab ? tile : 1;
+                const int last = std::min<int>(j + width, (int) jobs.size()) - 1;
+                // Own every destination before reading a packed range.
+                if (j >= kRing)
+                    while (!abort.load(std::memory_order_acquire) && issued.load(std::memory_order_acquire) <= j + width - 1 - kRing)
                         std::this_thread::yield();
                 if (abort.load(std::memory_order_acquire)) {
                     active.fetch_sub(1, std::memory_order_acq_rel);
@@ -115,16 +134,33 @@ struct Stager {
                 // and done - for a generation's first kRing jobs that is the previous generation's last DMA from
                 // the buffer, which nothing else waits for when a chunk ends without a sync (no MTP) or the DMA
                 // was a ring entry the routing skipped (an event never recorded returns at once)
-                cudaEventSynchronize(dma_done[b]);
-                const Job& jb = jobs[(size_t) j];
-                if (jb.fd >= 0) {
-                    if (!read_file(jb, buf[b])) std::memcpy(buf[b], jb.src, jb.bytes);   // the mapping as the fallback
-                } else {
-                    const size_t a = (size_t) j + kAhead;
-                    if (a < jobs.size() && jobs[a].fd < 0) basalt::platform::advise_willneed(jobs[a].src, jobs[a].bytes);
-                    std::memcpy(buf[b], jb.src, jb.bytes);
+                // A smaller blob can start inside the preceding slot. Reuse
+                // the whole tile together, even after a short final tile.
+                for (int k = 0; k < width; ++k) cudaEventSynchronize(dma_done[b + k]);
+                for (int at = j; at <= last;) {
+                    const Job& jb = jobs[at];
+                    const int slot = at % kRing;
+                    size_t bytes = 0;
+                    for (int k = 0; k < jb.span; ++k) {
+                        data[slot + k] = buf[slot] + bytes;
+                        bytes += jobs[at + k].bytes;
+                    }
+                    if (jb.fd >= 0) {
+                        Job combined = jb;
+                        combined.bytes = bytes;
+                        if (!read_file(combined, buf[slot])) {
+                            for (int k = 0; k < jb.span; ++k)
+                                std::memcpy(data[slot + k], jobs[at + k].src, jobs[at + k].bytes);
+                        }
+                    } else {
+                        const size_t a = (size_t) at + kAhead;
+                        if (a < jobs.size() && jobs[a].fd < 0) basalt::platform::advise_willneed(jobs[a].src, jobs[a].bytes);
+                        std::memcpy(buf[slot], jb.src, jb.bytes);
+                    }
+                    for (int k = 0; k < jb.span; ++k)
+                        ready[at + k].store(1, std::memory_order_release);
+                    at += jb.span;
                 }
-                ready[(size_t) j].store(1, std::memory_order_release);
                 core::progress_beat();   // an expert's blob is on its way: the drive is behind us, not stopped
                 active.fetch_sub(1, std::memory_order_acq_rel);
             }
@@ -147,7 +183,7 @@ struct Stager {
             if ((uint32_t) (cur >> 32) != g) return -1;
             const int n = (int) ((cur >> 16) & 0xffff), j = (int) (cur & 0xffff);
             if (j >= n) return -1;
-            if (head.compare_exchange_weak(cur, cur + 1, std::memory_order_acq_rel, std::memory_order_acquire)) return j;
+            if (head.compare_exchange_weak(cur, cur + std::min(n - j, slab ? tile : 1), std::memory_order_acq_rel, std::memory_order_acquire)) return j;
         }
     }
     /// A layer's jobs; the previous layer's are finished (finish()).
@@ -165,6 +201,16 @@ struct Stager {
             if (jobs[i].fd >= 0) any_file = true;
             else if (i < kAhead) basalt::platform::advise_willneed(jobs[i].src, jobs[i].bytes);
         }
+        if (slab && any_file) {
+            size_t reads = 0;
+            for (size_t j = 0; j < jobs.size();) {
+                jobs[j].span = (int) file_run(&jobs[j], jobs.size() - j, tile - j % tile, stride);
+                j += jobs[j].span;
+                ++reads;
+            }
+            if (jobs.size() >= 1024 && reads < jobs.size())
+                basalt::log::info("prefill", "packed expert staging: %zu jobs in %zu runs", jobs.size(), reads);
+        }
         while (any_file && (int) threads.size() < kIoThreads) threads.emplace_back([this] { work(); });
         abort.store(false, std::memory_order_relaxed);
         issued.store(0);
@@ -175,7 +221,7 @@ struct Stager {
     /// Job j's bytes, in a pinned buffer (waits for the copy).
     const uint8_t* wait(int j) {
         while (!ready[(size_t) j].load(std::memory_order_acquire)) std::this_thread::yield();
-        return buf[j % kRing];
+        return data[j % kRing];
     }
     /// The launching thread queued job j's DMA on `copy`: its buffer is free once that is done.
     void issued_one(int j, cudaStream_t copy) {
