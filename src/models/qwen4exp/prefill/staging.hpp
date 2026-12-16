@@ -36,15 +36,15 @@ using namespace detail;
 struct Stager {
     // the pinned ring's depth: how far the host copies can run ahead of the DMAs of the unpinned experts' blobs
     static constexpr int kRing = 32;
-    static constexpr int tile = 4;
-    static_assert(kRing % tile == 0);
+    // Leave one independent read per blocking I/O worker in a full ring.
+    static constexpr int kIoThreads = 16;
+    static constexpr int tile = kRing / kIoThreads;
+    static_assert(kRing % kIoThreads == 0 && tile > 0);
     // how many jobs ahead of the one being copied the OS is asked to read from the file
     static constexpr size_t kAhead = 64;
     // a job whose bytes are only in the model file (fd >= 0) is read into the buffer with pread at `off`; the others
     // are copied from `src`
     struct Job { const uint8_t* src; size_t bytes; int fd = -1; uint64_t off = 0; int span = 1; };
-    // reader threads for the file-backed jobs: each blocks in its read, so the threads are the reads in flight
-    static constexpr int kIoThreads = 16;
     uint8_t* slab = nullptr;
     size_t stride = 0;
     std::vector<uint8_t*> buf, data;
