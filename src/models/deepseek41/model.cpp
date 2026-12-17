@@ -285,9 +285,10 @@ core::ExpertTierSpec DsModel::tier_spec(int card) const {
     // When even the expert weights alone exceed the shared pool, repeated
     // misses can evict each other from the small host tier before admission.
     // Retain the frequency margin over the victim to protect frequently used slots.
-    if (cards() == 1 && s.gpus.cards.size() == 1 && core::current_device_unified_memory() &&
-        s.range.bytes > platform::total_physical_memory())
-        s.admit_uses = kAdmitMargin;
+    if (cards() == 1 && s.gpus.cards.size() == 1 && core::current_device_unified_memory()) {
+        const uint64_t ram = platform::total_physical_memory();
+        if (ram && s.range.bytes > ram) s.admit_uses = kAdmitMargin;
+    }
     s.lend_segment = 128ull << 20;
     if (g.n_layers == 40 && s.n_expert == 384 && lo >= 0 && n > 0 && lo + n <= 40)
         s.layer_weights.assign(kLayerSlotWeights + lo, kLayerSlotWeights + lo + n);
