@@ -1,6 +1,5 @@
 // src/models/deepseek41/prefill_ffn.cpp - PrefillFfnImpl setup, the routed and shared experts' main path and the dense matvec.
 #include "models/deepseek41/prefill_ffn_internal.hpp"
-#include "basalt/core/gpu_mem_info.hpp"
 
 namespace basalt::models::deepseek41 {
 
@@ -64,8 +63,6 @@ bool PrefillFfnImpl::init(std::string& err) {
         return false;
     }
     PromptHost& host = m_.prompt_host();
-    if (host.ring && !has_stq_ && m_.cards() == 1 && !tier_->peer() && core::current_device_unified_memory() &&
-        !prompt_reader_.open(m_.pack().experts_range.path, m_.experts_fd(), err)) return false;
     slot_ = host.slot;   // the products step from expert to expert in whole blocks of the layer's two formats
     const size_t K = (size_t) g_.n_used, n = (size_t) g_.n_embd;
     max_rows_ = prefillp::stage_rows(K, cap_);
@@ -308,41 +305,6 @@ bool PrefillFfnImpl::routed(int il, int T, const float* x, const int32_t* ids, c
 
     const bool zero_copy = mmq::read_past_bytes(el.gu_type, g_.n_embd) == 0 &&
                            mmq::read_past_bytes(el.d_type, g_.n_ff_exp) == 0;
-    // On shared memory the short path can borrow the long prompt's idle pinned ring.
-    // Only routed misses get a slot. Issue a batch before the products that can hide its I/O.
-    const PromptHost& host = m_.prompt_host();
-    std::vector<core::FileReads::Blob> misses;
-    std::vector<int> index;
-    if (prompt_reader_.unbuffered() && host.ring) {
-        index.assign(used.size(), -1);
-        for (size_t i = 0; i < used.size(); ++i) {
-            const auto src = tier_->locate(il - tier_lo_, used[i]);
-            if (src.dev || src.pinned) continue;
-            if (misses.size() == (size_t) host.ring_pieces) {
-                misses.clear();
-                break;
-            }
-            const auto off = m_.pack().experts_range.offset + el.offset + (uint64_t) used[i] * L.bytes;
-            index[i] = (int) misses.size();
-            misses.push_back({off, L.bytes, host.ring + misses.size() * slot_});
-        }
-    }
-    size_t available = 0, issued = 0;
-    auto submit = [&] {
-        if (issued == misses.size()) return;
-        const size_t end = std::min(issued + kReadThreads, misses.size());
-        prompt_reader_.start({misses.begin() + issued, misses.begin() + end});
-        issued = end;
-    };
-    if (!misses.empty()) {
-        // The last completion on this stream also fences every earlier host-to-device copy.
-        if (cudaStreamSynchronize(copy_) != cudaSuccess) {
-            err = "deepseek41: could not reclaim prompt staging";
-            return false;
-        }
-        submit();
-    }
-
     if (!used.empty()) mmq::quantize(x, nullptr, xq_tok_, el.gu_type, g_.n_embd, g_.n_embd, T, st);
 
     // the main card's rows first, in launch order; the second card's and the CPU's blocks after them
@@ -377,16 +339,6 @@ bool PrefillFfnImpl::routed(int il, int T, const float* x, const int32_t* ids, c
                 B.h_w_dn[q] = dst + L.down_off;
             } else if (src.pinned) {
                 cudaMemcpyAsync(dst, src.pinned, L.bytes, cudaMemcpyHostToDevice, copy_);
-                B.h_w_gu[q] = dst;
-                B.h_w_dn[q] = dst + L.down_off;
-            } else if (!misses.empty()) {
-                const size_t i = (size_t) index[b0 + (size_t) q];
-                if (i == available) {
-                    if (!prompt_reader_.wait(err)) return false;
-                    available = issued;
-                    submit();
-                }
-                cudaMemcpyAsync(dst, misses[i].dst, L.bytes, cudaMemcpyHostToDevice, copy_);
                 B.h_w_gu[q] = dst;
                 B.h_w_dn[q] = dst + L.down_off;
             } else {
