@@ -208,6 +208,7 @@ private:
     LayerOps& ops_;
     core::ExpertTier* tier_ = nullptr;
     bool tier_tried_ = false;
+    core::FileReads prompt_reader_;
     prefill::PeerShare* split_share_ = nullptr;
     prefill::ShareRates split_rates_{};
     StqPeerPrefill* split_stq_ = nullptr;
