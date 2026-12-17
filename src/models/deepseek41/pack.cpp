@@ -1,6 +1,7 @@
 // src/models/deepseek41/pack.cpp - reads the DeepSeek-V4.1 pack's meta section.
 #include "models/deepseek41/pack.hpp"
 
+#include "basalt/artifact/gguf_reader.hpp"
 #include "basalt/model/pack_json.hpp"
 #include "models/deepseek41/engram_rows.hpp"
 
@@ -138,6 +139,9 @@ bool open_pack(const std::string& path, Pack& p, std::string& err) {
         return true;
     };
 
+    const Json* table = meta.get("engram");
+    const Json* external = table ? table->get("external_offset") : nullptr;
+    const std::string table_name = "per_layer_token_embd.weight";
     // tensors; offsets are relative to the section a tensor names (the GGUF section by default)
     for (const auto& [name, t] : tj->members) {
         if (!t.is_object()) {
@@ -169,6 +173,14 @@ bool open_pack(const std::string& path, Pack& p, std::string& err) {
             return false;
         }
         const uint64_t rel_off = off_j->u64();
+        if (external && section == "engram") {
+            if (name != table_name || rel_off != 0 || !r.bytes) {
+                err = path + ": invalid external Engram tensor";
+                return false;
+            }
+            // The streamed table is not a tensor in p.gguf_path.
+            continue;
+        }
         if (rel_off > sec->bytes || r.bytes > sec->bytes - rel_off) {
             err = path + ": tensor " + name + " runs past the end of section " + section;
             return false;
@@ -336,7 +348,35 @@ bool open_pack(const std::string& path, Pack& p, std::string& err) {
             return false;
         }
         e.row_bytes = (uint32_t) row_bytes_u;
-        if (e.rows > sec->bytes / (uint64_t) e.row_bytes) {
+        if (external) {
+            const auto* t = tj->get(table_name);
+            const auto* shape = t ? t->get("shape") : nullptr;
+            const auto* key = ej->get("tensor");
+            if (sec_name != "engram" || external->type != Json::Type::Int || external->neg ||
+                !key || !key->is_string() || key->s != table_name || !t || !t->get("section") ||
+                t->get("section")->s != sec_name || !t->get("bytes") || !t->get("type_id") ||
+                t->get("type_id")->u64() != (uint64_t) e.type || !shape || shape->items.size() != 2 ||
+                shape->items[0].u64() != (uint64_t) e.row_values || shape->items[1].u64() != e.rows || !e.rows) {
+                err = path + ": invalid external Engram metadata";
+                return false;
+            }
+            e.path = path + ".engram.gguf";
+            e.file_offset = external->u64();
+            try {
+                const GgufFile source(e.path);
+                const TensorInfo* info = source.find(table_name);
+                const uint64_t bytes = source.file_size() - std::min(e.file_offset, source.file_size());
+                if (!info || info->type != (uint32_t) e.type || info->shape != std::vector<uint64_t>{(uint64_t) e.row_values, e.rows} ||
+                    source.data_start() > e.file_offset || info->offset != e.file_offset - source.data_start() ||
+                    bytes != t->get("bytes")->u64() || bytes % e.row_bytes || bytes / e.row_bytes != e.rows) {
+                    err = e.path + ": external Engram does not match the pack";
+                    return false;
+                }
+            } catch (const std::exception& ex) {
+                err = e.path + ": " + ex.what();
+                return false;
+            }
+        } else if (e.rows > sec->bytes / (uint64_t) e.row_bytes) {
             err = path + ": meta.engram rows exceed its section size";
             return false;
         }

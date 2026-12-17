@@ -2,6 +2,16 @@
 
 ## DeepSeek pack
 
+For a local text pack, `--external-engram` keeps the original table at the end of its GGUF shard.
+Link `OUT.basalt.engram.gguf` to that shard before conversion. The link and the pack must stay together.
+The loader checks the table name, type, shape, byte offset and file length. Use the matching revision
+and verify the original shards separately. The normal conversion still embeds the table.
+
+```sh
+ln -s "$ABSOLUTE_TABLE_SHARD" OUT.basalt.engram.gguf
+python3 tools/convert/convert.py --gguf "$FIRST" --external-engram --no-vision --dspark "$DRAFT" --out OUT.basalt
+```
+
 - `dense`: F32 and BF16 tensors. `gguf`: quantized non-expert tensors. `experts`: routed experts per layer.
 - `engram`: the Engram table alone (IQ4_NL rows of 144 bytes, Q5_K rows of 176, Q6_K rows of 210, MXFP4 rows of 136
   in the NVFP4 pack, or MXFP8 rows of 264: type 43, one E8M0 scale then 32 E4M3 codes per 32 values), 2 MiB aligned.

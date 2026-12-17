@@ -137,20 +137,21 @@ class DeepSeek41Test(unittest.TestCase):
                 self.assertEqual((e["type"], e["type_id"], e["row_values"], e["row_bytes"], e["bytes"]),
                                  (ty, GGML_TYPE[ty], 256, rb, ROWS * rb))
 
+    @staticmethod
+    def verification_tokenizer(first, out_dir):     # what --verify reads next to tokenizer.json
+        d = Path(out_dir) / "tokenizer"
+        d.mkdir(parents=True, exist_ok=True)
+        (d / "tokenizer.json").write_bytes(b"{}")
+        (d / "vocab.json").write_text(json.dumps({t: i for i, t in enumerate(TOKENS)}))
+        (d / "merges.txt").write_text("")
+        (d / "token_type.json").write_text("{}")
+        (d / "chat_template.jinja").write_text(CHAT_TEMPLATE)
+        return sorted(d.iterdir())
+
     def test_verify_compares_the_engram_table_of_every_row_type(self):
         """--verify hashes each tensor against its source: the table at its own byte count, not its GGUF geometry's."""
 
-        def tokenizer_files(first, out_dir):     # what --verify reads next to tokenizer.json
-            d = Path(out_dir) / "tokenizer"
-            d.mkdir(parents=True, exist_ok=True)
-            (d / "tokenizer.json").write_bytes(b"{}")
-            (d / "vocab.json").write_text(json.dumps({t: i for i, t in enumerate(TOKENS)}))
-            (d / "merges.txt").write_text("")
-            (d / "token_type.json").write_text("{}")
-            (d / "chat_template.jinja").write_text(CHAT_TEMPLATE)
-            return sorted(d.iterdir())
-
-        orig, convert.export_tokenizer = convert.export_tokenizer, tokenizer_files
+        orig, convert.export_tokenizer = convert.export_tokenizer, self.verification_tokenizer
         try:
             for ty in ENGRAM_ROW_BYTES:
                 with self.subTest(type=ty):
@@ -351,6 +352,7 @@ class FromBaseTest(DeepSeek41Test):
         g.add(P + "engram.vocab_size", 16, "u32")
         g.add(P + "engram.token_map", [0, 1, 2, 3], "array:u32")
         g.add("tokenizer.ggml.tokens", TOKENS)
+        g.add("tokenizer.chat_template", CHAT_TEMPLATE)
         g.add_raw("token_embd.weight", [256, 3], "Q6_K", self.raw["token_embd.weight"])
         for l in range(N_LAYERS):
             g.add_f32(f"blk.{l}.ffn_gate_inp.weight", np.ones((8, N_EXPERT)))
@@ -361,6 +363,32 @@ class FromBaseTest(DeepSeek41Test):
                 g.add_raw(n, [256, 2, N_EXPERT], ty, self.raw[n])
         g.add_raw("per_layer_token_embd.weight", [256, ROWS], "IQ4_NL", self.raw["per_layer_token_embd.weight"])
         return g.write(path)
+
+    def test_external_table_needs_the_exact_link_and_verifies_the_source(self):
+        convert.export_tokenizer = self.verification_tokenizer
+        full = self.write_gguf(self.t / "source.gguf")
+        # A standalone shard ends at the last complete row, without the writer's padding.
+        table = self.raw["per_layer_token_embd.weight"]
+        raw = full.read_bytes()
+        full.write_bytes(raw[:raw.index(table) + len(table)])
+        out = self.t / "out.basalt"
+        side = self.t / "out.basalt.engram.gguf"
+        args = self.args(gguf=[str(full)], external_engram=True)
+        with self.assertRaises(SystemExit):
+            convert.convert(args)
+        side.hardlink_to(self.gguf)
+        with self.assertRaises(SystemExit):
+            convert.convert(args)
+        side.unlink()
+        side.hardlink_to(full)
+        convert.convert(args)
+        m = ModelFile(str(out))
+        eng = json.loads(m.read("meta"))["engram"]
+        self.assertEqual(eng["external_offset"] + eng["bytes"], full.stat().st_size)
+        self.assertLess(len(m.read("engram")), eng["bytes"])
+        self.assertTrue(verify_pack.verify(str(out), str(full)))
+        side.unlink()
+        self.assertFalse(verify_pack.verify(str(out), str(full)))
 
     def test_header_only_table_comes_from_the_base(self):
         full = self.write_gguf(self.t / "full-00001-of-00001.gguf")

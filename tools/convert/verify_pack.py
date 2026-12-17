@@ -163,6 +163,15 @@ def verify(pack: str, first_gguf, workers: int = 16) -> bool:
 
     section_views = {n: file_maps[q][off:off + size] for n in m.sections for q, off, size in [m.at(n)]}
 
+    eng = meta.get("engram")
+    if eng and "external_offset" in eng:
+        side = Path(str(pack) + ".engram.gguf")
+        off = eng["external_offset"]
+        if not side.is_file() or not isinstance(off, int) or off < 0 or side.stat().st_size != off + eng["bytes"]:
+            bad("missing or invalid external Engram table")
+            return False
+        section_views[eng["section"]] = np.memmap(side, dtype=np.uint8, mode="r", offset=off)
+
     def section_view(name):
         return section_views[name]
 
@@ -358,9 +367,8 @@ def verify(pack: str, first_gguf, workers: int = 16) -> bool:
         bad("tokenizer/chat_template.jinja differs from the GGUF's template")
     if not meta.get("license", {}).get("text"):
         bad("meta.license has no text")
-    eng = meta.get("engram")
-    if eng and eng["bytes"] != m.section(eng["section"])[1]:
-        bad(f"meta.engram says {eng['bytes']} bytes, section {eng['section']} is {m.section(eng['section'])[1]}")
+    if eng and eng["bytes"] != section_view(eng["section"]).size:
+        bad(f"meta.engram says {eng['bytes']} bytes, section {eng['section']} is {section_view(eng['section']).size}")
 
     print(f"verify: {'OK' if not problems else str(len(problems)) + ' problems'} in {time.time() - t0:.0f} s")
     return not problems

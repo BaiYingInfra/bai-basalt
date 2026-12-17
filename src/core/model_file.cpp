@@ -508,6 +508,17 @@ bool ModelFile::register_gguf_view(std::string& err) const {
                 return false;
             }
         }
+        // A separately streamed table has no address in the single-file GGUF view.
+        // Its adapter checks the sidecar header and row layout before loading it.
+        const Json* table = meta_.get(sec->name);
+        if (sec != gg && table && table->get("external_offset")) {
+            const Json* key = table->get("tensor");
+            if (!key || !key->is_string() || key->s != name || off->u64() != 0) {
+                err = path_ + ": invalid external tensor " + name;
+                return false;
+            }
+            continue;
+        }
         if (sec->path != gg->path) {
             err = path_ + ": tensor " + name + " is in another part than the gguf section";
             return false;

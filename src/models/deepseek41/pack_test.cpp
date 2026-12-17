@@ -177,6 +177,43 @@ int main() {
         check(ok && p.engram.present && p.engram.type == tc.type && p.engram.row_bytes == (uint32_t) tc.row_bytes &&
                   p.engram.rows == 5 && p.geo.n_vocab == 4,
               tc.name, err);
+
+        // Same table, streamed from the tail of its source shard.
+        const std::string key = "per_layer_token_embd.weight";
+        sp.engram_meta.insert(1, R"("external_offset":96,"tensor":"per_layer_token_embd.weight",)");
+        sp.tensors.pop_back();
+        sp.tensors += ",\"" + key + R"(":{"type_id":)" + std::to_string(tc.type) +
+                      R"(,"section":"engram","shape":[256,5],"offset":0,"bytes":)" + std::to_string(sp.engram_bytes) + "}}";
+        const size_t payload = sp.engram_bytes;
+        sp.engram_bytes = 13;
+        TempPack file{std::filesystem::temp_directory_path() / "ds41_external.basalt"};
+        TempPack side{file.str() + ".engram.gguf"};
+        check(write_pack(file.path, sp.sections()), "write external pack");
+        check(!open_pack(file.str(), p, err), "missing external table");
+        for (int delta : {-1, 0, 1}) {
+            std::ofstream f(side.path, std::ios::binary);
+            auto put = [&](auto n) { f.write((const char*) &n, sizeof n); };
+            f.write("GGUF", 4);
+            put(uint32_t{3});
+            put(uint64_t{1});
+            put(uint64_t{0});
+            put((uint64_t) key.size());
+            f.write(key.data(), key.size());
+            put(uint32_t{2});
+            put(uint64_t{256});
+            put(uint64_t{5});
+            put((uint32_t) tc.type);
+            put(uint64_t{0});
+            f.seekp(96 + (std::streamoff) payload + delta - 1);
+            f.put(0);
+            f.close();
+            const bool accept = open_pack(file.str(), p, err);
+            check(accept == (delta == 0), "external shard size", err);
+            if (accept) {
+                check(p.engram.path == side.str() && p.engram.file_offset == 96, "external file range");
+                check(p.file.register_gguf_view(err), "external table not in virtual view", err);
+            }
+        }
     }
 
     // 2. Valid pack without Engram and with experts.layout v7 (up == gu).

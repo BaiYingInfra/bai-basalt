@@ -262,6 +262,9 @@ def convert(a) -> None:
     except S.ConvertError as e:
         die(str(e))
     arch = A.for_architecture(source_architecture(paths[0]))
+    external = getattr(a, "external_engram", False)
+    if external and (arch.name != "deepseek41" or a.sections_from):
+        die("--external-engram requires a deepseek41 GGUF without --sections-from")
     if not arch.side_sections:
         given = [o for o, v in (("--mmproj", a.mmproj and not arch.mmproj_only), ("--mtp-source", a.mtp_source), ("--mtp-dense", a.mtp_dense),
                                 ("--draft-vocab", a.draft_vocab))
@@ -291,6 +294,8 @@ def convert(a) -> None:
             die("--sections-from supplies the drafter and vision sections; do not combine it with "
                 "--mtp-source, --mtp-dense, --draft-vocab, --mmproj, --dspark or --no-vision")
         base_meta = json.loads(base.read("meta"))
+        if "external_offset" in (base_meta.get("engram") or {}):
+            die("--sections-from requires a self-contained pack")
     mmproj = Path(a.mmproj) if a.mmproj else None
     side = [Path(x) for x in (a.draft_vocab, a.mtp_dense) if x]
     if vision and base is None:
@@ -314,6 +319,15 @@ def convert(a) -> None:
         if not arch.side_sections:
             arch.check(kv, own)
         arch.check_tensors({n: t for n, _, _, _, t in tensors})
+        if external:
+            from arch.deepseek41 import ENGRAM_TENSOR
+            src, external_offset, _ = model.abs_range(ENGRAM_TENSOR)
+            size = arch.own_section_bytes(ENGRAM_TENSOR, own[ENGRAM_TENSOR])
+            if Path(src).stat().st_size != external_offset + size:
+                die("--external-engram needs the table at the end of its shard")
+            link = Path(str(out) + ".engram.gguf")
+            if not dry and (not link.is_file() or not link.samefile(src)):
+                die(f"link {link} to {src} before converting with --external-engram")
         for k, v in arch.sampling_kv.items():
             kv.setdefault(k, v)
         hf_meta = arch.hf_meta(hf_dir) if hf_dir else {}
@@ -410,7 +424,10 @@ def convert(a) -> None:
                         avail = Path(src).stat().st_size - off
                         if size > avail:
                             die(f"{name}: its shard holds {avail} bytes from its offset, the section needs {size}")
-                    job.file(section, src, off, size)
+                    if external and section == "engram":
+                        job.bytes(section, b"external GGUF")
+                    else:
+                        job.file(section, src, off, size)
                 own_entries[name] = {"type": t.type_name, "type_id": t.type_id, "shape": [int(d) for d in t.shape],
                                      "bytes": size, "offset": 0, "section": section}
             mtp_lost = mtp_lost_matrices(base, base_meta) if base is not None and mtp_gguf is None else []
@@ -500,6 +517,8 @@ def convert(a) -> None:
                 **({"dfly2": base_meta["dfly2"]} if base is not None and "dfly2" in base_meta else {}),
                 **({"dflash2": base_meta["dflash2"]} if base is not None and "dflash2" in base_meta else {}),
             }
+            if external:
+                meta["engram"]["external_offset"] = external_offset
             if mtp_lost:
                 meta["mtp"] = None   # the MTP layer was left out
             if mtp_gguf is not None:
@@ -581,6 +600,8 @@ def main():
     ap.add_argument("--mmproj", help="vision projector GGUF (required unless --no-vision)")
     ap.add_argument("--hf-dir", metavar="DIR", help="hy_v4_flash: the tencent/Hy4-flash directory (LICENSE, config.json)")
     ap.add_argument("--verify", metavar="PACK.basalt", help="read PACK back against its source --gguf and report; writes nothing")
+    ap.add_argument("--external-engram", action="store_true",
+                    help="deepseek41: read the table from OUT.engram.gguf linked to the source shard")
     ap.add_argument("--dspark", metavar="FILE|DIR", help="deepseek41: DSpark GGUF or (with --gguf) the matching release directory")
     ap.add_argument("--dfly", metavar="FILE", help="hy4flash: the DFly2 drafter's safetensors (model.dfly_layers.*), stored whole as dfly")
     ap.add_argument("--experts-mxfp8", metavar="LAYERS",
@@ -685,10 +706,12 @@ def main():
     ap.add_argument("--dry-run", action="store_true",
                     help="with --gguf (except inkling2): print every section's offset and size without writing the output pack")
     a = ap.parse_args()
+    if a.external_engram and (not a.gguf or not a.out or a.nvfp4 or a.verify or a.into):
+        ap.error("--external-engram requires --gguf and --out")
     if a.max_part_gb <= 0:
         ap.error("--max-part-gb must be above 0")
     global _PART_CUT
-    _PART_CUT = (a.out, int(a.max_part_gb * 1e9)) if a.out and not (a.into or a.dry_run or a.verify) else None
+    _PART_CUT = (a.out, int(a.max_part_gb * 1e9)) if a.out and not (a.into or a.dry_run or a.verify or a.external_engram) else None
     ModelWriter.section_limit = int(a.max_part_gb * 1e9)
     if a.ngram_from_base and not a.exl3:
         ap.error("--ngram-from-base needs --exl3")
