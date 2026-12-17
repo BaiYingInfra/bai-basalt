@@ -38,8 +38,8 @@ int main() {
     }
     const int fd = basalt::platform::open_fd_utf8(path);
     CHECK(fd >= 0);
-    FileReads reads;
     std::string err;
+    FileReads reads;
     CHECK(reads.open(path, fd, err));
     std::printf("file_reads_test: %s\n", reads.unbuffered() ? "unbuffered" : "through the file cache");
 
@@ -67,12 +67,14 @@ int main() {
     CHECK(std::memcmp(again.data(), data.data() + 10, 5000) == 0);
     CHECK(reads.wait(err));   // nothing out: returns at once
 
-    // the same blobs read around the file cache, as a split stage or a peer tier sized by itself refills them (on
-    // Windows too): the misaligned pieces go through the staging buffer and the last one is a short read at the end of
-    // the file
-    {
+    // Every placement must recover from short reads and return the exact same bytes, even for a
+    // partially cached range. Probe support depends on the filesystem.
+    for (auto mode : {FileReads::Mode::Direct, FileReads::Mode::Reuse}) {
         FileReads around;
-        CHECK(around.open(path, fd, err, /*mapped_elsewhere=*/false));
+        CHECK(around.open(path, fd, err, mode));
+        around.start({{kBytes - 50, 100, past.data()}});
+        CHECK(!around.wait(err));
+        CHECK(around.cache_hits() == 0);  // a partial range at EOF must never count as a hit
         std::printf("file_reads_test: refills %s\n", around.unbuffered() ? "unbuffered" : "through the file cache");
         std::vector<std::vector<uint8_t>> dst;
         std::vector<FileReads::Blob> blobs;
@@ -80,7 +82,23 @@ int main() {
         for (size_t i = 0; i < dst.size(); ++i) blobs.push_back({offs[i], lens[i], dst[i].data()});
         around.start(blobs);
         CHECK(around.wait(err));
+        CHECK(around.cache_hits() <= blobs.size());
+        if (mode == FileReads::Mode::Direct) CHECK(around.cache_hits() == 0);
         for (size_t i = 0; i < dst.size(); ++i) CHECK(std::memcmp(dst[i].data(), data.data() + offs[i], lens[i]) == 0);
+
+        // Vary both alignments and cross the piece boundary. Sentinel bytes on either side
+        // must survive even if the direct request had to be rounded out to whole pages.
+        std::mt19937 offsets(1214);
+        for (int round = 0; round < 32; ++round) {
+            const size_t len = 1 + offsets() % ((1u << 20) + 8192);
+            const size_t start = offsets() % (data.size() - len + 1);
+            const size_t pad = 1 + offsets() % 4096;
+            std::vector<uint8_t> output(pad + len + 1, 0x5a);
+            around.start({{start, len, output.data() + pad}});
+            CHECK(around.wait(err));
+            CHECK(output[pad - 1] == 0x5a && output.back() == 0x5a);
+            CHECK(std::memcmp(output.data() + pad, data.data() + start, len) == 0);
+        }
     }
 
     // the direct path: 4096-aligned offsets, lengths and destinations land in place, no staging copy
@@ -96,7 +114,7 @@ int main() {
     const int afd = basalt::platform::open_fd_utf8(apath);
     CHECK(afd >= 0);
     FileReads areads;
-    CHECK(areads.open(apath, afd, err, /*mapped_elsewhere=*/false));   // direct on Windows too
+    CHECK(areads.open(apath, afd, err, FileReads::Mode::Direct));   // direct on Windows too
     const uint64_t aoffs[] = {0, 4096, 1u << 20, kABytes - (2u << 20)};
     const uint64_t alens[] = {4096, (1u << 20) + 4096, 2u << 20, 2u << 20};   // multiples of 4096; the last ends at EOF
     std::vector<uint8_t*> adst;

@@ -86,6 +86,10 @@ std::string temp_dir();
 /// for gigabytes is committing to a buffer of gigabytes.
 int64_t pread(int fd, void* dst, size_t n, uint64_t off);
 
+/// Read only if the entire range is immediately available. On false (including a short read or an
+/// unsupported file system), the caller must overwrite the entire destination with a normal read.
+bool try_cached_read(int fd, void* dst, size_t n, uint64_t off);
+
 /// Reads exactly `n` bytes at `off` by looping over `pread`'s short counts, a read a signal interrupted before it
 /// transferred anything being restarted. False when the file ends first or a read fails.
 bool pread_all(int fd, void* dst, uint64_t n, uint64_t off);

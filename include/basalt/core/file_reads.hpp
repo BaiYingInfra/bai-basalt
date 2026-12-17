@@ -9,6 +9,7 @@
 
 #include "basalt/platform/direct_file.hpp"
 
+#include <atomic>
 #include <condition_variable>
 #include <cstdint>
 #include <mutex>
@@ -31,14 +32,13 @@ public:
     FileReads(const FileReads&) = delete;
     FileReads& operator=(const FileReads&) = delete;
 
-    /// `path` is the file, `fd` a descriptor of it that reads through the file cache. `mapped_elsewhere` (the default):
-    /// the process also maps the pack, so Windows reads it through the file cache, concurrently
-    /// (platform::DirectFile::open); false reads it around the cache there too, which NTFS runs one read at a time, for a
-    /// tier whose RAM is sized to what the machine has left.
-    bool open(const std::string& path, int fd, std::string& err, bool mapped_elsewhere = true);
+    /// Direct avoids the page cache, Mapped shares it on platforms requiring cached reads beside a
+    /// mapping, Reuse also tries ready pages before submitting a direct read on other platforms.
+    enum class Mode { Direct, Mapped, Reuse };
+    /// The caller keeps a buffered descriptor for short reads and failed asynchronous requests.
+    bool open(const std::string& path, int fd, std::string& err, Mode mode = Mode::Mapped);
     bool is_open() const { return thread_.joinable(); }
-    /// Whether the reads go around the file cache: on Windows only when opened with `mapped_elsewhere` false (the reads
-    /// are asynchronous either way); a file that refused the direct open reads through `fd`.
+    uint64_t cache_hits() const { return cache_hits_.load(std::memory_order_relaxed); }
     bool unbuffered() const { return direct_.bypasses_cache(); }
 
     /// Starts reading `blobs` (the previous batch was waited for). Their destinations stay untouched by the caller until `wait`.
@@ -62,6 +62,8 @@ private:
 
     platform::DirectFile direct_;
     int fd_ = -1;
+    bool probe_ = false;
+    std::atomic<uint64_t> cache_hits_{0};
     uint8_t* stage_ = nullptr;    ///< kDepth aligned buffers of one piece each
     std::vector<Piece> pieces_;
     std::thread thread_;

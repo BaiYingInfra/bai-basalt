@@ -24,6 +24,12 @@ python3 tools/convert/convert.py --dspark DRAFTER.gguf --into PACK.basalt --undo
 
 `--roll-back --into PACK.basalt --undo-dir DIR` reverts it.
 
+On a single unified-memory GPU, if the experts alone exceed physical memory, decode can reuse
+expert blocks left in the OS page cache by prefill. Before a direct refill, the reader tries a
+nonblocking read where supported. A short or unavailable read falls back to the full aligned
+request. The tier log counts complete cache hits as `refills served by ready pages` within the
+file-backed refill total. The pack layout and the RAM tier size do not change.
+
 ## DeepSeek native pack
 
 From DeepSeek's release ([deepseek-ai/DeepSeek-V4.1-Flash-1214](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214),

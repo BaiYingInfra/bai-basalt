@@ -34,10 +34,11 @@ FileReads::~FileReads() {
     platform::free_aligned(stage_);
 }
 
-bool FileReads::open(const std::string& path, int fd, std::string& err, bool mapped_elsewhere) {
+bool FileReads::open(const std::string& path, int fd, std::string& err, Mode mode) {
     fd_ = fd;
     std::string why;
-    if (direct_.open(path, why, kReaders, mapped_elsewhere)) {
+    if (direct_.open(path, why, kReaders, mode != Mode::Direct)) {
+        probe_ = mode == Mode::Reuse && direct_.bypasses_cache();
         stage_ = (uint8_t*) platform::alloc_aligned(kStage * kDepth, kAlign);
         if (stage_ == nullptr) {
             err = "cannot allocate the file read buffers";
@@ -103,6 +104,11 @@ bool FileReads::read_buffered(const std::vector<Blob>& blobs) {
 bool FileReads::read_direct(const std::vector<Blob>& blobs) {
     pieces_.clear();
     for (const Blob& b : blobs) {
+        // A partial probe never changes the aligned direct-read plan or the batch's error handling.
+        if (probe_ && platform::try_cached_read(fd_, b.dst, b.bytes, b.off)) {
+            cache_hits_.fetch_add(1, std::memory_order_relaxed);
+            continue;
+        }
         const uint64_t end = b.off + b.bytes;
         for (uint64_t at = b.off / kAlign * kAlign; at < end; at += kPiece) {
             const uint64_t lo = std::max(at, b.off), hi = std::min(at + kPiece, end);

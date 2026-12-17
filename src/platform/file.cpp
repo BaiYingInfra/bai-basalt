@@ -23,6 +23,7 @@
 #else
 #include <fcntl.h>    // O_RDONLY, posix_fadvise
 #include <sys/stat.h>  // ::stat
+#include <sys/uio.h>
 #include <unistd.h>   // ::open, ::close, ::pread, ::access, ::chdir, ::readlink, fileno
 #endif
 
@@ -490,6 +491,20 @@ uint64_t disk_free_bytes(const std::string& path) {
     std::error_code ec;
     const auto s = std::filesystem::space(fs_path(path), ec);
     return ec ? 0 : (uint64_t) s.available;
+}
+
+bool try_cached_read(int fd, void* dst, size_t n, uint64_t off) {
+#if defined(RWF_NOWAIT)
+    iovec range{dst, n};
+    const auto got = ::preadv2(fd, &range, 1, (off_t) off, RWF_NOWAIT);
+    return got >= 0 && (size_t) got == n;
+#else
+    (void) fd;
+    (void) dst;
+    (void) n;
+    (void) off;
+    return false;
+#endif
 }
 
 bool pread_all(int fd, void* dst, uint64_t n, uint64_t off) {

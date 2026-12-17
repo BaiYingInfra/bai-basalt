@@ -750,6 +750,8 @@ void ExpertTier::report(const char* tag) const {
     if (reads_.is_open())
         basalt::log::info(s_.area.c_str(), "TIER %s: %lld experts read into the RAM tier (%s)", tag, (long long) read_,
                           reads_.unbuffered() ? "unbuffered" : "through the file cache");
+    if (const auto hits = reads_.cache_hits())
+        basalt::log::info(s_.area.c_str(), "TIER %s: %llu refills served by ready pages", tag, (unsigned long long) hits);
     unsigned long long c[8] = {};
     if (route_counts_ != nullptr && basalt::core::device_copy(c, route_counts_, sizeof c, cudaMemcpyDeviceToHost) == cudaSuccess)
         for (const std::string& line : route_report(c, route_tail_skip_, route_prior_))
