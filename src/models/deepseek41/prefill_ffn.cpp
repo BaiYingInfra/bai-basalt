@@ -292,6 +292,7 @@ bool PrefillFfnImpl::routed(int il, int T, const float* x, const int32_t* ids, c
                            mmq::read_past_bytes(el.d_type, g_.n_ff_exp) == 0;
     PromptHost& host = m_.prompt_host();
     const bool overlap = overlap_reads_ && zero_copy && host.ring && tier_ && !tier_->peer();
+    const auto [ring_stride, capacity] = PromptRing::layout(slot_, overlap ? host.ring_pieces : 0);
     auto resident = [&](int e) {
         const auto src = tier_->locate(il - tier_lo_, e);
         return src.dev || src.pinned;
@@ -305,13 +306,13 @@ bool PrefillFfnImpl::routed(int il, int T, const float* x, const int32_t* ids, c
             return false;
         }
         if (il > 0 && predict_next_ && T >= 256 && !streamed_) {
-            guesses = host.cache.predict(il, std::min(kReadThreads, host.ring_pieces), resident);
-            const auto slots = host.cache.claim(il, host.ring_pieces, guesses);
+            guesses = host.cache.predict(il, std::min(kReadThreads, capacity), resident);
+            const auto slots = host.cache.claim(il, capacity, guesses);
             std::vector<std::jthread> prefetch;
             for (size_t i = 0; i < guesses.size(); ++i) {
                 prefetch.emplace_back([&, i] {
                     const uint64_t off = m_.pack().experts_range.offset + el.offset + (uint64_t) guesses[i] * L.bytes;
-                    if (platform::pread_all(m_.experts_fd(), host.ring + slot_ * slots[i].index, L.bytes, off))
+                    if (platform::pread_all(m_.experts_fd(), host.ring + ring_stride * slots[i].index, L.bytes, off))
                         host.cache.publish(slots[i].index, il, guesses[i]);
                 });
             }
@@ -370,10 +371,10 @@ bool PrefillFfnImpl::routed(int il, int T, const float* x, const int32_t* ids, c
             ring_index[i] = (int) file_ids.size();
             file_ids.push_back(used[i]);
         }
-        slots = host.cache.claim(il, host.ring_pieces, file_ids);
+        slots = host.cache.claim(il, capacity, file_ids);
         for (size_t i = 0; i < slots.size(); ++i) {
             const uint64_t off = m_.pack().experts_range.offset + el.offset + (uint64_t) file_ids[i] * L.bytes;
-            jobs.push_back({off, L.bytes, host.ring + (size_t) slots[i].index * slot_});
+            jobs.push_back({off, L.bytes, host.ring + (size_t) slots[i].index * ring_stride});
             if (slots[i].hit) {
                 if (std::find(guesses.begin(), guesses.end(), file_ids[i]) != guesses.end()) ++useful_;
                 else ++reused_;
@@ -429,6 +430,19 @@ bool PrefillFfnImpl::routed(int il, int T, const float* x, const int32_t* ids, c
     // the main card's rows first, in launch order; the second card's and the CPU's blocks after them
     int64_t pos = 0;
     size_t bnd_off = 0;
+    // The integrated device can consume a mapped ring slot in the MMQ product itself.
+    // Fence its last consumer on the stream that guards ring reuse, even on early exit.
+    uint8_t* mapped = nullptr;
+    if (pipeline && !jobs.empty() && L.down_off % 16 == 0 &&
+        cudaHostGetDevicePointer((void**) &mapped, host.ring, 0) != cudaSuccess) {
+        cudaGetLastError();
+        mapped = nullptr;
+    }
+    struct RingFence {
+        cudaStream_t stream;
+        cudaEvent_t last = nullptr;
+        ~RingFence() { if (last) cudaStreamWaitEvent(stream, last, 0); }
+    } fence{copy_};
     if (pipeline) cudaEventRecord(ids_ev_in_, st);
     for (const auto& [b0, nb, rows, max_rows] : launches) {
         Stage& B = stage_[launch_++ & 1];
@@ -485,7 +499,8 @@ bool PrefillFfnImpl::routed(int il, int T, const float* x, const int32_t* ids, c
                     err = "deepseek41: short read of an expert blob";
                     return false;
                 }
-                cudaMemcpyAsync(dst, jobs[i].dst, L.bytes, cudaMemcpyHostToDevice, copy_);
+                if (mapped) dst = mapped + ring_stride * slots[i].index;
+                else cudaMemcpyAsync(dst, jobs[i].dst, L.bytes, cudaMemcpyHostToDevice, copy_);
                 B.h_w_gu[q] = dst;
                 B.h_w_dn[q] = dst + L.down_off;
             } else {
@@ -561,6 +576,7 @@ bool PrefillFfnImpl::routed(int il, int T, const float* x, const int32_t* ids, c
         d.ld_dst = g_.n_embd;
         ctx_.run(d, st);
         cudaEventRecord(B.done, st);
+        if (mapped) fence.last = B.done;
         pos += rows;
     }
     // Each demanded read has completed successfully before the corresponding DMA.

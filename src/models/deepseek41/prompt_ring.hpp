@@ -17,6 +17,15 @@ class PromptRing {
     std::vector<std::vector<int>> history_;
 
 public:
+    // Quantization block sizes need not align a mapped vector load. Round the
+    // pitch to a sector and trade tail slots for padding within the same allocation.
+    static std::pair<size_t, int> layout(size_t slot, int pieces) {
+        constexpr size_t alignment = 512;
+        if (!slot || pieces <= 0) return {0, 0};
+        const size_t stride = (slot + alignment - 1) / alignment * alignment;
+        return {stride, (int) (slot * (size_t) pieces / stride)};
+    }
+
     void reset() {
         tags_.clear();
         history_.clear();

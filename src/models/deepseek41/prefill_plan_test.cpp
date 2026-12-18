@@ -19,6 +19,23 @@ static int g_fail = 0;
     } while (0)
 
 int main() {
+    // A mapped ring may contain mixed quantization block sizes. Preserve the
+    // original byte budget even when padding the last slot makes it unavailable.
+    {
+        using basalt::models::deepseek41::PromptRing;
+        for (size_t tail = 0; tail < 1024; ++tail) {
+            for (int n : {0, 1, 15, 16, 32, 240}) {
+                const size_t bytes = (8u << 20) + tail;
+                const auto [stride, capacity] = PromptRing::layout(bytes, n);
+                CHECK(capacity >= 0 && capacity <= n);
+                if (!n) continue;
+                CHECK(stride % 512 == 0 && stride >= bytes && stride - bytes < 512);
+                CHECK(stride * capacity <= bytes * n && stride * (capacity + 1) > bytes * n);
+                if (tail % 512 == 0) CHECK(capacity == n);
+            }
+        }
+        CHECK(PromptRing::layout(0, 240).second == 0);
+    }
     // Random layers, evictions, interrupted reads and resizing against the actual payload of each slot.
     {
         basalt::models::deepseek41::PromptRing ring;
