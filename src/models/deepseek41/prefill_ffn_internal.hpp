@@ -209,6 +209,8 @@ private:
     core::ExpertTier* tier_ = nullptr;
     bool tier_tried_ = false;
     bool overlap_reads_ = false;
+    bool predict_next_ = false;
+    int reused_ = 0, predicted_ = 0, useful_ = 0;
     prefill::PeerShare* split_share_ = nullptr;
     prefill::ShareRates split_rates_{};
     StqPeerPrefill* split_stq_ = nullptr;

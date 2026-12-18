@@ -215,6 +215,8 @@ void PrefillFfnImpl::chunk_layers(const std::vector<int>& tokens) {
         cudaEventSynchronize(ids_ev_out_);
         ids_staged_layer_ = -1;
     }
+    predict_next_ = false;
+    reused_ = predicted_ = useful_ = 0;
     run_layers_ = (int) tokens.size();
     layer_tokens_ = tokens;
 }
@@ -283,6 +285,37 @@ bool PrefillFfnImpl::routed(int il, int T, const float* x, const int32_t* ids, c
     }
     ahead_primed_ = false;
     if (ahead_) return routed_ahead(il, T, x, ids, w, out, st, err);
+    const bool zero_copy = mmq::read_past_bytes(el.gu_type, g_.n_embd) == 0 &&
+                           mmq::read_past_bytes(el.d_type, g_.n_ff_exp) == 0;
+    PromptHost& host = m_.prompt_host();
+    const bool overlap = overlap_reads_ && zero_copy && host.ring && tier_ && !tier_->peer();
+    auto resident = [&](int e) {
+        const auto src = tier_->locate(il - tier_lo_, e);
+        return src.dev || src.pinned;
+    };
+    // The preceding layer predicts a bounded batch while the GPU runs attention and routing.
+    // The copy stream owns all DMA from the ring. Do not reuse a slot until it has drained.
+    std::vector<int> guesses;
+    if (overlap) {
+        if (cudaStreamSynchronize(copy_) != cudaSuccess) {
+            err = "deepseek41: cannot reclaim prompt read buffers";
+            return false;
+        }
+        if (il > 0 && predict_next_ && T >= 256) {
+            guesses = host.cache.predict(il, std::min(kReadThreads, host.ring_pieces), resident);
+            const auto slots = host.cache.claim(il, host.ring_pieces, guesses);
+            std::vector<std::jthread> prefetch;
+            for (size_t i = 0; i < guesses.size(); ++i) {
+                prefetch.emplace_back([&, i] {
+                    const uint64_t off = m_.pack().experts_range.offset + el.offset + (uint64_t) guesses[i] * L.bytes;
+                    if (platform::pread_all(m_.experts_fd(), host.ring + slot_ * slots[i].index, L.bytes, off))
+                        host.cache.publish(slots[i].index, il, guesses[i]);
+                });
+            }
+            predicted_ += (int) guesses.size();
+        }
+    }
+    predict_next_ = false;
     if (ids_staged_layer_ == il && ids_staged_tokens_ == T) {
         cudaEventSynchronize(ids_ev_out_);
         ids_staged_layer_ = -1;
@@ -308,52 +341,46 @@ bool PrefillFfnImpl::routed(int il, int T, const float* x, const int32_t* ids, c
     Share share;
     if (tier_ && !plan_share(il, T, x, w, by, used, share, map_h, stream, err)) return false;
 
-    const bool zero_copy = mmq::read_past_bytes(el.gu_type, g_.n_embd) == 0 &&
-                           mmq::read_past_bytes(el.d_type, g_.n_ff_exp) == 0;
     if (!used.empty()) mmq::quantize(x, nullptr, xq_tok_, el.gu_type, g_.n_embd, g_.n_embd, T, st);
 
     // The long prompt's pinned ring is idle here. Queue only routed misses in launch order,
     // allowing later reads to overlap products of resident experts.
-    const PromptHost& host = m_.prompt_host();
     std::vector<int> ring_index;
     std::vector<core::FileReads::Blob> jobs;
     std::unique_ptr<std::atomic<int>[]> ready;
     std::atomic<size_t> cursor{0};
     std::vector<std::jthread> readers;   // joined before jobs and their completion flags are destroyed
-    const bool overlap = overlap_reads_ && zero_copy && host.ring && tier_ && !tier_->peer();
-    auto resident = [&](int e) {
-        const auto src = tier_->locate(il - tier_lo_, e);
-        return src.dev || src.pinned;
-    };
     if (overlap) prefillp::resident_first(used, by, max_rows_, resident);
     const bool split = overlap && el.gu_type != GGML_TYPE_MXFP8 && el.d_type != GGML_TYPE_MXFP8;
     const auto launches = prefillp::routed_launches(used, by, max_rows_, std::min(2 * g_.n_ff_exp, g_.n_embd),
                                                    split ? core::plan_sms(device_) : 0, resident);
+    std::vector<int> file_ids;
+    std::vector<PromptRing::Slot> slots;
     if (overlap) {
+        if (T >= 256) predict_next_ = host.cache.observe(il, by);
         ring_index.assign(used.size(), -1);
         for (size_t i = 0; i < used.size(); ++i) {
-            const auto src = tier_->locate(il - tier_lo_, used[i]);
-            if (src.dev || src.pinned) continue;
-            if (jobs.size() == (size_t) host.ring_pieces) {
-                jobs.clear();
-                break;
+            if (resident(used[i])) continue;
+            ring_index[i] = (int) file_ids.size();
+            file_ids.push_back(used[i]);
+        }
+        slots = host.cache.claim(il, host.ring_pieces, file_ids);
+        for (size_t i = 0; i < slots.size(); ++i) {
+            const uint64_t off = m_.pack().experts_range.offset + el.offset + (uint64_t) file_ids[i] * L.bytes;
+            jobs.push_back({off, L.bytes, host.ring + (size_t) slots[i].index * slot_});
+            if (slots[i].hit) {
+                if (std::find(guesses.begin(), guesses.end(), file_ids[i]) != guesses.end()) ++useful_;
+                else ++reused_;
             }
-            const auto off = m_.pack().experts_range.offset + el.offset + (uint64_t) used[i] * L.bytes;
-            ring_index[i] = (int) jobs.size();
-            jobs.push_back({off, L.bytes, host.ring + jobs.size() * slot_});
         }
     }
     if (!jobs.empty()) {
-        // All consumers of the previous layer's ring are ordered on this stream.
-        if (cudaStreamSynchronize(copy_) != cudaSuccess) {
-            err = "deepseek41: cannot reclaim prompt read buffers";
-            return false;
-        }
         ready = std::make_unique<std::atomic<int>[]>(jobs.size());
         const int fd = m_.experts_fd();
         for (int r = 0; r < std::min<int>(kReadThreads, (int) jobs.size()); ++r) {
             readers.emplace_back([&, fd] {
                 for (size_t i; (i = cursor.fetch_add(1)) < jobs.size();) {
+                    if (slots[i].hit) continue;
                     const auto& job = jobs[i];
                     ready[i].store(platform::pread_all(fd, job.dst, job.bytes, job.off) ? 1 : -1);
                     ready[i].notify_one();
@@ -388,8 +415,8 @@ bool PrefillFfnImpl::routed(int il, int T, const float* x, const int32_t* ids, c
                 B.h_w_dn[q] = dst + L.down_off;
             } else if (!jobs.empty() && ring_index[b0 + (size_t) q] >= 0) {
                 const size_t i = (size_t) ring_index[b0 + (size_t) q];
-                ready[i].wait(0);
-                if (ready[i].load() < 0) {
+                if (!slots[i].hit) ready[i].wait(0);
+                if (!slots[i].hit && ready[i].load() < 0) {
                     err = "deepseek41: short read of an expert blob";
                     return false;
                 }
@@ -485,6 +512,10 @@ bool PrefillFfnImpl::routed(int il, int T, const float* x, const int32_t* ids, c
         cudaEventRecord(B.done, st);
         pos += rows;
     }
+    // Each demanded read has completed successfully before the corresponding DMA.
+    for (size_t i = 0; i < slots.size(); ++i) host.cache.publish(slots[i].index, il, file_ids[i]);
+    if (overlap && il + 1 == run_layers_ && T >= 256)
+        basalt::log::info("deepseek41", "prompt ring: %d reused, %d of %d predictions used", reused_, useful_, predicted_);
     if (m_.cards() > 1 && il == tier_lo_ + run_layers_ - 1)   // the pinned staging is shared: the card's DMA out
         cudaStreamSynchronize(copy_);                         // of it must end before the other card stages into it
     if (!finish_share(share, stream, err)) return false;

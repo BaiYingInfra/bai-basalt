@@ -3,6 +3,7 @@
 
 #include "basalt/vision/preprocess.hpp"
 #include "models/deepseek41/pack.hpp"
+#include "models/deepseek41/prompt_ring.hpp"
 
 #include <cstdint>
 #include <string>
@@ -39,6 +40,7 @@ public:
     size_t slot = 0;                    ///< bytes of one staged expert (staged_stride of the largest layer)
     uint8_t* ring = nullptr;            ///< [ring_pieces][slot], pinned
     int ring_pieces = 0;
+    PromptRing cache;
     uint8_t* stage[2] = {};             ///< [kStageExperts][slot] each, pinned: a short read's two launches
     int share_rows = 0;                 ///< capacity of the CPU expert buffers
     float* hrows = nullptr;             ///< [share_rows][n_embd] distinct inputs, then CPU outputs, pinned and mapped

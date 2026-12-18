@@ -355,6 +355,7 @@ bool PrefillFfnImpl::start_ahead() {
     pf_stop_ = false;
     issued_ = consumed_ = 0;
     if (pf_base_.back() > 0) {
+        m_.prompt_host().cache.reset();
         pf_on_ = true;
         pf_th_ = std::thread([this] { prefetch_loop(run_layers_); });
     }

@@ -119,6 +119,7 @@ bool PromptHost::open(const DsModel& m, int pieces, int slots, bool vision, std:
 
 bool PromptHost::set_ring(int pieces, std::string& err) {
     if (pieces == ring_pieces) return true;
+    cache.reset();
     if (ring) cudaFreeHost(ring);
     pinned_ -= (uint64_t) ring_pieces * slot;
     bytes_ -= (uint64_t) ring_pieces * slot;

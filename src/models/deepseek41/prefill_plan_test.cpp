@@ -1,9 +1,11 @@
 // src/models/deepseek41/prefill_plan_test.cpp - the prompt chunk choice and the cache give-back rule (host only).
 #include "models/deepseek41/prefill_plan.hpp"
+#include "models/deepseek41/prompt_ring.hpp"
 
 #include <cstdio>
 #include <functional>
 #include <random>
+#include <numeric>
 
 using namespace basalt::models::deepseek41::prefillp;
 
@@ -17,6 +19,78 @@ static int g_fail = 0;
     } while (0)
 
 int main() {
+    // Random layers, evictions, interrupted reads and resizing against the actual payload of each slot.
+    {
+        basalt::models::deepseek41::PromptRing ring;
+        std::mt19937 rng(223);
+        int capacity = 0, hits = 0, misses = 0;
+        std::vector<int> payload;
+        for (int t = 0; t < 5000; ++t) {
+            if (t % 37 == 0) {
+                capacity = (capacity + 7) % 33;
+                payload.assign((size_t) capacity, -1);
+            }
+            if (t % 51 == 0) {
+                ring.reset();
+                std::fill(payload.begin(), payload.end(), -1);
+            }
+            const int layer = (int) (rng() % 4);
+            std::vector<int> experts(40);
+            std::iota(experts.begin(), experts.end(), 0);
+            std::shuffle(experts.begin(), experts.end(), rng);
+            experts.resize(rng() % (capacity + 3));
+            const auto plan = ring.claim(layer, capacity, experts);
+            if ((int) experts.size() > capacity) {
+                CHECK(plan.empty());
+                continue;
+            }
+            if (plan.size() != experts.size()) return 1;
+            std::vector<bool> claimed((size_t) capacity);
+            const auto before = payload;
+            for (size_t i = 0; i < plan.size(); ++i) {
+                const auto [index, hit] = plan[i];
+                const int key = layer * 40 + experts[i];
+                if (index < 0 || index >= capacity) return 1;
+                CHECK(!claimed[(size_t) index]);
+                claimed[(size_t) index] = true;
+                CHECK(hit == (std::find(before.begin(), before.end(), key) != before.end()));
+                if (hit) {
+                    ++hits;
+                    CHECK(payload[(size_t) index] == key);
+                } else {
+                    ++misses;
+                    payload[(size_t) index] = -1;
+                    if (rng() % 5 == 0) continue;
+                    payload[(size_t) index] = key;
+                    ring.publish(index, layer, experts[i]);
+                }
+            }
+        }
+        CHECK(hits > 0 && misses > hits);
+    }
+    {
+        basalt::models::deepseek41::PromptRing ring;
+        std::vector<std::vector<int32_t>> rows(384);
+        for (int e = 0; e < 10; ++e) rows[(size_t) e].resize(e + 2);
+        rows[45].resize(1);
+        CHECK(!ring.observe(3, rows));
+        CHECK(!ring.observe(4, rows));
+        rows[1].clear();
+        rows[2].clear();
+        CHECK(ring.observe(3, rows));   // exactly 80%
+        const auto slot = ring.claim(4, 8, {9});
+        ring.publish(slot.front().index, 4, 9);
+        auto resident = [](int e) { return e == 8; };
+        CHECK(ring.predict(4, 2, resident) == std::vector<int>({7, 6}));
+        CHECK(ring.predict(4, 384, resident).size() == 8);
+        CHECK(ring.predict(4, 0, resident).empty());
+        CHECK(ring.claim(5, 8, {9}).front().hit == false);
+        rows[3].clear();
+        CHECK(!ring.observe(4, rows));
+        ring.reset();
+        CHECK(ring.predict(4, 8, resident).empty());
+        CHECK(!ring.claim(4, 8, {9}).front().hit);
+    }
     // A file miss must not hold back a wide resident launch. A narrow group can need
     // Stream-K, in which case even its order and original grid must stay the same.
     {
