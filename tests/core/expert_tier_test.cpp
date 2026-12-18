@@ -138,6 +138,36 @@ int main() {
         if (!ok) return 1;
         CHECK(tier.slots() == (int64_t) kLayers * kSlots);
 
+        // Only a policy that can mask a slot accepts -1. A prior alone also owns a zero row.
+        if (k == 1) {
+            enum Policy { Plain, Prior, Skip, Mask };
+            for (Policy policy : {Plain, Prior, Skip, Mask}) {
+                auto sp = spec;
+                sp.top_k = 6;
+                sp.route_prior = policy == Prior ? 0.1f : 0.f;
+                sp.route_tail_skip = policy == Skip ? 5 : 0;
+                sp.masked_routes = policy == Mask;
+                core::ExpertTier probe(sp);
+                core::LoadPlan load;
+                core::Loader loader;
+                std::string error;
+                CHECK(probe.open(reserve, h_rows, load, error) && loader.run(load, error) && probe.attach(error));
+                if (g_fail) return 1;
+                const bool masked = policy == Skip || policy == Mask;
+                if (masked) CHECK(probe.zero_row() != nullptr);
+                for (int l = 0; l < kLayers; ++l) {
+                    for (int32_t id : {-2, -1, kExperts}) {
+                        core::ExpertTier::Lookup lk;
+                        const bool accept = masked && id == -1;
+                        CHECK(probe.lookup(l, &id, 1, lk, error) == accept);
+                        CHECK(lk.dropped[0] == accept);
+                        CHECK(probe.lookups() == 0);
+                        error.clear();
+                    }
+                }
+            }
+        }
+
         // single-expert lookups: the tier's hits equal the rule's, token by token
         Model model(k);
         Lcg r{1234};
