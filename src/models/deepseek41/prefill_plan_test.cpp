@@ -17,6 +17,62 @@ static int g_fail = 0;
     } while (0)
 
 int main() {
+    // A file miss must not hold back a wide resident launch. A narrow group can need
+    // Stream-K, in which case even its order and original grid must stay the same.
+    {
+        std::mt19937 rng(913);
+        int splits = 0;
+        for (int trial = 0; trial < 1000; ++trial) {
+            const int count = trial % 385, sms = 16 + (int) (rng() % 128);
+            const int width = 1 + (int) (rng() % 768);
+            const int64_t limit = width + rng() % kStageRows;
+            std::vector<int> ids;
+            std::vector<std::vector<int32_t>> by((size_t) count);
+            for (int i = 0; i < count; ++i) {
+                ids.push_back(i);
+                by[(size_t) i].resize(1 + rng() % width);
+            }
+            std::shuffle(ids.begin(), ids.end(), rng);
+            const auto before = ids;
+            const int threshold = (int) (rng() % (count + 1));
+            auto resident = [&](int e) { return e < threshold; };
+            const auto base = routed_launches(ids, by, limit, 4608, 0, resident);
+            CHECK(ids == before);
+            const auto launches = routed_launches(ids, by, limit, 4608, sms, resident);
+            size_t next = 0, at = 0;
+            for (const auto& original : base) {
+                CHECK(original.begin == at);
+                const auto first = before.begin() + (ptrdiff_t) at;
+                const int hot = (int) std::count_if(first, first + original.count, resident);
+                const int64_t tiles = 36 * ((original.grid_rows + 127) / 128);
+                const bool split = std::min(hot, original.count - hot) * tiles >= 9 * sms;
+                splits += split;
+                std::vector<int> expected(first, first + original.count);
+                if (split) std::stable_partition(expected.begin(), expected.end(), resident);
+                CHECK(std::equal(expected.begin(), expected.end(), ids.begin() + (ptrdiff_t) at));
+                for (int group = 0; group <= (int) split; ++group) {
+                    if (next == launches.size()) return 1;
+                    const auto& l = launches[next++];
+                    CHECK(l.begin == at && l.count > 0 && l.count <= kStageExperts);
+                    CHECK(l.count == (split ? (group ? original.count - hot : hot) : original.count));
+                    CHECK(l.grid_rows == original.grid_rows);
+                    int64_t sum = 0;
+                    for (int j = 0; j < l.count; ++j) {
+                        const int64_t n = (int64_t) by[(size_t) ids[at++]].size();
+                        sum += n;
+                        CHECK(n <= l.grid_rows);
+                    }
+                    CHECK(sum == l.rows && sum <= limit);
+                    if (split) {
+                        const int64_t blocks = tiles * l.count;
+                        CHECK(100 * blocks / (((blocks + sms - 1) / sms) * sms) >= 90);
+                    }
+                }
+            }
+            CHECK(next == launches.size() && at == ids.size());
+        }
+        CHECK(splits > 0);
+    }
     // Random permutations, residency and row counts: preserve each pair exactly once
     // and never change the expert set of a partial launch.
     {

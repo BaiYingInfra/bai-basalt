@@ -50,6 +50,48 @@ inline void resident_first(std::vector<int>& ids, const std::vector<std::vector<
     std::copy(order.begin(), order.end(), ids.begin());
 }
 
+struct RoutedLaunch {
+    size_t begin;
+    int count;
+    int64_t rows, grid_rows;
+};
+
+// Split a mixed launch at the resident/file boundary so the first product can run during reads.
+// Keep both grids at the original width. MMQ tiles are at most 128 x 128 and at nine full SM
+// waves the last partial wave cannot push tiling efficiency below 90% (no Stream-K fixup).
+template<class IsResident>
+inline std::vector<RoutedLaunch> routed_launches(std::vector<int>& ids, const std::vector<std::vector<int32_t>>& by,
+                                                 int64_t capacity, int min_dim, int sms, IsResident resident) {
+    std::vector<RoutedLaunch> launches;
+    for (size_t begin = 0; begin < ids.size();) {
+        int count = 0, hot = 0;
+        int64_t rows = 0, widest = 0, hot_rows = 0;
+        while (begin + count < ids.size() && count < kStageExperts) {
+            const int e = ids[begin + count];
+            const int64_t n = (int64_t) by[(size_t) e].size();
+            if (count && rows + n > capacity) break;
+            rows += n;
+            widest = std::max(widest, n);
+            ++count;
+            if (sms > 0 && resident(e)) {
+                ++hot;
+                hot_rows += n;
+            }
+        }
+        const int64_t tiles = ((min_dim + 127) / 128) * ((widest + 127) / 128);
+        if (sms > 0 && std::min(hot, count - hot) * tiles >= 9LL * sms) {
+            auto first = ids.begin() + (ptrdiff_t) begin;
+            std::stable_partition(first, first + count, resident);
+            launches.push_back({begin, hot, hot_rows, widest});
+            launches.push_back({begin + hot, count - hot, rows - hot_rows, widest});
+        } else {
+            launches.push_back({begin, count, rows, widest});
+        }
+        begin += count;
+    }
+    return launches;
+}
+
 /// The first position that stops a read's rows short of the last layers. Each layer past `skip_layer` looks one window further
 /// back through its own window rows, and every row reaches the compressed rows of `skip_layer` anyway.
 inline int64_t far_below(int64_t stop, int n_layers, int skip_layer, int window) {

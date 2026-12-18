@@ -1,6 +1,8 @@
 // src/models/deepseek41/prefill_ffn.cpp - PrefillFfnImpl setup, the routed and shared experts' main path and the dense matvec.
 #include "models/deepseek41/prefill_ffn_internal.hpp"
 #include "basalt/core/gpu_mem_info.hpp"
+#include "basalt/core/device.hpp"
+#include "basalt/ggml/ggml.h"
 
 namespace basalt::models::deepseek41 {
 
@@ -318,11 +320,16 @@ bool PrefillFfnImpl::routed(int il, int T, const float* x, const int32_t* ids, c
     std::unique_ptr<std::atomic<int>[]> ready;
     std::atomic<size_t> cursor{0};
     std::vector<std::jthread> readers;   // joined before jobs and their completion flags are destroyed
-    if (overlap_reads_ && zero_copy && host.ring && tier_ && !tier_->peer()) {
-        prefillp::resident_first(used, by, max_rows_, [&](int e) {
-            const auto src = tier_->locate(il - tier_lo_, e);
-            return src.dev || src.pinned;
-        });
+    const bool overlap = overlap_reads_ && zero_copy && host.ring && tier_ && !tier_->peer();
+    auto resident = [&](int e) {
+        const auto src = tier_->locate(il - tier_lo_, e);
+        return src.dev || src.pinned;
+    };
+    if (overlap) prefillp::resident_first(used, by, max_rows_, resident);
+    const bool split = overlap && el.gu_type != GGML_TYPE_MXFP8 && el.d_type != GGML_TYPE_MXFP8;
+    const auto launches = prefillp::routed_launches(used, by, max_rows_, std::min(2 * g_.n_ff_exp, g_.n_embd),
+                                                   split ? core::plan_sms(device_) : 0, resident);
+    if (overlap) {
         ring_index.assign(used.size(), -1);
         for (size_t i = 0; i < used.size(); ++i) {
             const auto src = tier_->locate(il - tier_lo_, used[i]);
@@ -358,17 +365,7 @@ bool PrefillFfnImpl::routed(int il, int T, const float* x, const int32_t* ids, c
     // the main card's rows first, in launch order; the second card's and the CPU's blocks after them
     int64_t pos = 0;
     size_t bnd_off = 0;
-    for (size_t b0 = 0; b0 < used.size();) {
-        // experts of this launch: up to kStageExperts, up to max_rows_ rows
-        int nb = 0;
-        int64_t rows = 0, max_rows = 0;
-        while (b0 + (size_t) nb < used.size() && nb < kStageExperts) {
-            const int64_t c = (int64_t) by[(size_t) used[b0 + (size_t) nb]].size();
-            if (nb > 0 && rows + c > max_rows_) break;
-            rows += c;
-            max_rows = std::max(max_rows, c);
-            ++nb;
-        }
+    for (const auto& [b0, nb, rows, max_rows] : launches) {
         Stage& B = stage_[launch_++ & 1];
         cudaEventSynchronize(B.copied);                  // the pinned staging of the launch before last is free
         cudaStreamWaitEvent(copy_, B.done, 0);           // so is its device buffer
@@ -486,7 +483,6 @@ bool PrefillFfnImpl::routed(int il, int T, const float* x, const int32_t* ids, c
         d.ld_dst = g_.n_embd;
         ctx_.run(d, st);
         cudaEventRecord(B.done, st);
-        b0 += (size_t) nb;
         pos += rows;
     }
     if (m_.cards() > 1 && il == tier_lo_ + run_layers_ - 1)   // the pinned staging is shared: the card's DMA out
