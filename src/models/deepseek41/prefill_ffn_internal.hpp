@@ -210,6 +210,8 @@ private:
     bool tier_tried_ = false;
     bool overlap_reads_ = false;
     bool predict_next_ = false;
+    uint64_t cache_room_ = 0, prompt_bytes_ = 0, streamed_ = 0;
+    std::unique_ptr<core::FileReads> spill_;
     int reused_ = 0, predicted_ = 0, useful_ = 0;
     prefill::PeerShare* split_share_ = nullptr;
     prefill::ShareRates split_rates_{};

@@ -2,6 +2,7 @@
 #include "models/deepseek41/prefill_ffn_internal.hpp"
 #include "basalt/core/gpu_mem_info.hpp"
 #include "basalt/core/device.hpp"
+#include "basalt/platform/memory.hpp"
 #include "basalt/ggml/ggml.h"
 
 namespace basalt::models::deepseek41 {
@@ -215,6 +216,8 @@ void PrefillFfnImpl::chunk_layers(const std::vector<int>& tokens) {
         cudaEventSynchronize(ids_ev_out_);
         ids_staged_layer_ = -1;
     }
+    cache_room_ = overlap_reads_ ? platform::available_memory() : 0;
+    prompt_bytes_ = streamed_ = 0;
     predict_next_ = false;
     reused_ = predicted_ = useful_ = 0;
     run_layers_ = (int) tokens.size();
@@ -301,7 +304,7 @@ bool PrefillFfnImpl::routed(int il, int T, const float* x, const int32_t* ids, c
             err = "deepseek41: cannot reclaim prompt read buffers";
             return false;
         }
-        if (il > 0 && predict_next_ && T >= 256) {
+        if (il > 0 && predict_next_ && T >= 256 && !streamed_) {
             guesses = host.cache.predict(il, std::min(kReadThreads, host.ring_pieces), resident);
             const auto slots = host.cache.claim(il, host.ring_pieces, guesses);
             std::vector<std::jthread> prefetch;
@@ -349,13 +352,13 @@ bool PrefillFfnImpl::routed(int il, int T, const float* x, const int32_t* ids, c
     std::vector<core::FileReads::Blob> jobs;
     std::unique_ptr<std::atomic<int>[]> ready;
     std::atomic<size_t> cursor{0};
-    std::vector<std::jthread> readers;   // joined before jobs and their completion flags are destroyed
     if (overlap) prefillp::resident_first(used, by, max_rows_, resident);
     const bool split = overlap && el.gu_type != GGML_TYPE_MXFP8 && el.d_type != GGML_TYPE_MXFP8;
     const auto launches = prefillp::routed_launches(used, by, max_rows_, std::min(2 * g_.n_ff_exp, g_.n_embd),
                                                    split ? core::plan_sms(device_) : 0, resident);
     std::vector<int> file_ids;
     std::vector<PromptRing::Slot> slots;
+    std::vector<std::jthread> readers;   // joined before jobs and their completion flags are destroyed
     if (overlap) {
         if (T >= 256) predict_next_ = host.cache.observe(il, by);
         ring_index.assign(used.size(), -1);
@@ -376,16 +379,46 @@ bool PrefillFfnImpl::routed(int il, int T, const float* x, const int32_t* ids, c
     }
     if (!jobs.empty()) {
         ready = std::make_unique<std::atomic<int>[]>(jobs.size());
-        const int fd = m_.experts_fd();
-        for (int r = 0; r < std::min<int>(kReadThreads, (int) jobs.size()); ++r) {
-            readers.emplace_back([&, fd] {
-                for (size_t i; (i = cursor.fetch_add(1)) < jobs.size();) {
-                    if (slots[i].hit) continue;
-                    const auto& job = jobs[i];
-                    ready[i].store(platform::pread_all(fd, job.dst, job.bytes, job.off) ? 1 : -1);
-                    ready[i].notify_one();
+        // Keep the beginning of a scan reusable. Beyond available file cache, probe existing
+        // pages and send only misses to the uncached reader. Its staging and queue are private.
+        prompt_bytes_ += L.bytes * jobs.size();
+        const bool overflow = cache_room_ && !platform::file_cache_keeps(cache_room_, 0, prompt_bytes_);
+        if (overflow && !spill_) {
+            spill_ = std::make_unique<core::FileReads>();
+            std::string ignored;
+            if (!spill_->open(m_.pack().experts_range.path, m_.experts_fd(), ignored, core::FileReads::Mode::Reuse))
+                spill_.reset();
+        }
+        if (overflow && spill_ && spill_->unbuffered()) {
+            streamed_ += L.bytes * jobs.size();
+            readers.emplace_back([&] {
+                for (size_t i = 0; i < jobs.size(); i += kStageExperts) {
+                    std::vector<core::FileReads::Blob> batch;
+                    const size_t end = std::min(jobs.size(), i + kStageExperts);
+                    for (size_t j = i; j < end; ++j)
+                        if (!slots[j].hit) batch.push_back(jobs[j]);
+                    if (batch.empty()) continue;
+                    std::string why;
+                    spill_->start(batch);
+                    const bool ok = spill_->wait(why);
+                    for (size_t j = i; j < end; ++j) {
+                        ready[j].store(ok ? 1 : -1);
+                        ready[j].notify_one();
+                    }
                 }
             });
+        } else {
+            const int fd = m_.experts_fd();
+            for (int r = 0; r < std::min<int>(kReadThreads, (int) jobs.size()); ++r) {
+                readers.emplace_back([&, fd] {
+                    for (size_t i; (i = cursor.fetch_add(1)) < jobs.size();) {
+                        if (slots[i].hit) continue;
+                        const auto& job = jobs[i];
+                        ready[i].store(platform::pread_all(fd, job.dst, job.bytes, job.off) ? 1 : -1);
+                        ready[i].notify_one();
+                    }
+                });
+            }
         }
     }
 
@@ -515,7 +548,9 @@ bool PrefillFfnImpl::routed(int il, int T, const float* x, const int32_t* ids, c
     // Each demanded read has completed successfully before the corresponding DMA.
     for (size_t i = 0; i < slots.size(); ++i) host.cache.publish(slots[i].index, il, file_ids[i]);
     if (overlap && il + 1 == run_layers_ && T >= 256)
-        basalt::log::info("deepseek41", "prompt ring: %d reused, %d of %d predictions used", reused_, useful_, predicted_);
+        basalt::log::info("deepseek41", "prompt ring: %d reused, %d of %d predictions used, %llu of %llu MiB over cache budget",
+                          reused_, useful_, predicted_, (unsigned long long) (streamed_ >> 20),
+                          (unsigned long long) (prompt_bytes_ >> 20));
     if (m_.cards() > 1 && il == tier_lo_ + run_layers_ - 1)   // the pinned staging is shared: the card's DMA out
         cudaStreamSynchronize(copy_);                         // of it must end before the other card stages into it
     if (!finish_share(share, stream, err)) return false;
