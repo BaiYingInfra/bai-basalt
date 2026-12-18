@@ -1,0 +1,4 @@
+#!/bin/sh
+set -eu
+root=$(cd -P -- "$(dirname -- "$0")" && pwd)
+exec "$root/python/bin/python3" -IBu "$root/serve/gb10.py" "$@"
