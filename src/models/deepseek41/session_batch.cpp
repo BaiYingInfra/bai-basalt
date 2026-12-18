@@ -1,6 +1,8 @@
 // src/models/deepseek41/session_batch.cpp - Session batch windows: reserve, stage, take and draw, and the batch layer passes.
 #include "models/deepseek41/session_internal.hpp"
 
+#include "models/deepseek41/balanced_route.hpp"
+
 namespace basalt::models::deepseek41 {
 
 // a decode window with tensor dumps runs in turn
@@ -325,6 +327,7 @@ bool Session::batch_layers_range(const model::BatchView& v, int il_lo, int il_hi
             ra.prior = lossy_->route_prior();
         }
         router(normed_, wf(il, "ffn_gate_inp.weight"), wf(il, "exp_probs_b.bias"), R, ra, rlogits_, ids_, rw_, st);
+        if (auto* h = m_.route_histogram()) balanced_route(ids_, rw_, R, h + 3, st);
         if (lossy_ && lossy_->route_tail_skip() > 0)
             kernels::route_tail_skip(ids_, rw_, ra.held, R * g_.n_used, g_.n_used, lossy_->route_tail_skip(), g_.n_expert,
                                      lossy_->route_counts(), st);

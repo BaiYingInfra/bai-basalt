@@ -112,6 +112,7 @@ public:
     int experts_fd() const { return experts_fd_; }
     const std::string& path() const { return path_; }
     /// Diagnostics (off by default): replay recorded expert outputs; dump per-layer tensors.
+    unsigned long long* route_histogram() const { return route_histogram_; }
     const std::string& diag_dump() const { return diag_dump_; }
     void set_diag_dump(std::string dump) { diag_dump_ = std::move(dump); }
     /// Fixed expert-tier sizes per layer for repeatable runs (-1 = sized from free memory).
@@ -224,6 +225,7 @@ private:
     std::map<std::string, DevTensor> dev_;
     void* vhead_proxy_ = nullptr;             ///< 2-bit proxy of Q6_K output.weight on card_device(head_card())
     void* vhead_ws_ = nullptr;                ///< shared 256 KiB scratch for kernels::q6k_vhead on head_card()
+    unsigned long long* route_histogram_ = nullptr;   ///< top 4, 5, 6 counts for prompt and decode
     std::string diag_dump_, path_;
     int diag_tier_ram_ = -1, diag_tier_vram_ = -1;
     model::GpuCards gpus_;                    ///< the cards the load received

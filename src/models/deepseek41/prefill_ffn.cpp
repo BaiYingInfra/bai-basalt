@@ -293,6 +293,7 @@ bool PrefillFfnImpl::routed(int il, int T, const float* x, const int32_t* ids, c
     int32_t* const map_h = h_map_[buf];
     std::vector<std::vector<int32_t>> by((size_t) g_.n_expert);   // pair = t * K + slot
     for (int e = 0; e < T * K; ++e) {
+        if (h_ids_[e] == -1 && m_.route_histogram()) { map_h[e] = -1; continue; }
         if (h_ids_[e] < 0 || h_ids_[e] >= g_.n_expert) {
             err = "deepseek41: router returned a bad expert id";
             return false;

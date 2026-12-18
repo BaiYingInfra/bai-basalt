@@ -1,6 +1,8 @@
 // src/models/deepseek41/session_step.cpp - Session single-token stepping: the Engram rows, head and tail enqueue, graph run, step and rewind.
 #include "models/deepseek41/session_internal.hpp"
 
+#include "models/deepseek41/balanced_route.hpp"
+
 namespace basalt::models::deepseek41 {
 
 // Asks for the rows of the `n` tokens at window rows from.. (positions pos..) with read `slot` (0: row 0, from
@@ -176,6 +178,7 @@ bool Session::enqueue_head(int il, int64_t pos, int32_t token, void* st, bool wi
     ops_->stage_rows(T, normed_, row_st_);
     DS_CUDA(cudaEventRecord(row_ev_[1], row_st_));
     router(normed_, wf(il, "ffn_gate_inp.weight"), wf(il, "exp_probs_b.bias"), T, ra, rlogits_, ids_, rw_, st);
+    if (auto* h = m_.route_histogram()) balanced_route(ids_, rw_, T, h + 3, st);
     if (lossy_ && lossy_->route_tail_skip() > 0)
         kernels::route_tail_skip(ids_, rw_, ra.held, T * g_.n_used, g_.n_used, lossy_->route_tail_skip(), g_.n_expert,
                                  lossy_->route_counts(), st);

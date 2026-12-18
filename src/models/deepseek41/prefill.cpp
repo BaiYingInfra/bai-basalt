@@ -36,6 +36,8 @@
 #include <type_traits>
 #include <utility>
 
+#include "models/deepseek41/balanced_route.hpp"
+
 namespace basalt::models::deepseek41 {
 namespace {
 
@@ -841,6 +843,7 @@ private:
                     router(nx, wf(il, "ffn_gate_inp.weight"), bias, Tf, ra, cd.rlogits, cd.ids, cd.rw, st);
                 }
                 if (cd.ffn) {
+                    if (auto* h = m_.route_histogram()) balanced_route(cd.ids, cd.rw, Tf, h, st);
                     cd.ffn->prepare_routed(il, Tf, cd.ids, st, nx);
                     if (!cd.ffn->shared(il, Tf, nx, cd.sh, st, err)) return fail(err);
                     if (!cd.ffn->routed(il, Tf, nx, cd.ids, cd.rw, cd.moe, st, err)) return fail(err);

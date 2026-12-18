@@ -84,6 +84,10 @@ public:
 
 
     bool apply_flag(const model::FlagRow& row, const model::FlagValue& value, model::FlagArgs&, program::CommonOptions& o, int&) const override {
+        if (row.id == model::Flag::diag_balanced_route) {
+            core::diagnostics().exp["balanced-route"] = 1.0;
+            return true;
+        }
         if (row.id != model::Flag::draft_experts) return false;
         o.draft_experts = (int) value.number;
         return true;
@@ -126,6 +130,13 @@ public:
         const core::Json* used = geo ? geo->get("expert_used_count") : nullptr;
         if (const std::optional<int> c = model::finish_route_flags(o, used ? (int) used->num() : 0, kRoutePriorBare, "basalt deepseek41"))
             return c;
+        if (core::exp_flag("balanced-route")) {
+            if (!used || used->num() != 6 || o.route.tail_skip || o.route.prior) {
+                basalt::log::error("basalt deepseek41", "--diag-balanced-route requires six picks and no other routing overrides");
+                return 2;
+            }
+            o.lossy.push_back({"--diag-balanced-route", "adaptive top 4 to 6 in prompt and decode"});
+        }
         if (!meta) return std::nullopt;
         const core::Json* native = kv ? kv->get("deepseek41.context_length") : nullptr;
         const ctxp::Plan p = ctxp::plan_context(o.max_context, native ? (int64_t) native->u64() : 0, UINT64_MAX, {}, fmt);

@@ -33,6 +33,7 @@ bool PrefillFfnImpl::routed_stq(int il, int T, const float* x, const int32_t* id
     std::vector<std::vector<int32_t>> by((size_t) NE);   // pair = t * K + slot
     bool unique_tok = true;
     for (int p = 0; p < T * K; ++p) {
+        if (h_ids_[p] == -1 && m_.route_histogram()) { map_h[p] = -1; continue; }
         if (h_ids_[p] < 0 || h_ids_[p] >= NE) {
             err = "deepseek41: router returned a bad expert id";
             return false;

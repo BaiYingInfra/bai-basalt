@@ -11,6 +11,7 @@
 #include "basalt/log.hpp"
 #include "basalt/model/pack_json.hpp"
 #include "models/deepseek41/model.hpp"
+#include "basalt/core/diag.hpp"
 
 #include "basalt/artifact/dequant.hpp"
 #include "basalt/artifact/gguf_reader.hpp"
@@ -111,6 +112,14 @@ bool dspark_weight_bytes(const Pack& pack, int draft_experts, const std::string&
 }
 
 DsModel::~DsModel() {
+    if (route_histogram_) {
+        core::OnDevice here(card_device(0));
+        unsigned long long h[6]{};
+        if (cudaMemcpy(h, route_histogram_, sizeof h, cudaMemcpyDeviceToHost) == cudaSuccess)
+            basalt::log::info("deepseek41", "adaptive picks 4/5/6 prompt %llu/%llu/%llu decode %llu/%llu/%llu",
+                              h[0], h[1], h[2], h[3], h[4], h[5]);
+        cudaFree(route_histogram_);
+    }
     if (vhead_proxy_ || vhead_ws_) {
         core::OnDevice here(card_device(head_card()));
         if (vhead_proxy_) cudaFree(vhead_proxy_);
@@ -252,6 +261,7 @@ core::ExpertTierSpec DsModel::tier_spec(int card) const {
     s.diag_tier_ram = diag_tier_ram_;
     s.diag_tier_vram = diag_tier_vram_;
     s.diag_tier_frozen = tiers_.diag_tier_frozen;
+    s.masked_routes = route_histogram_ != nullptr;
     s.route_tail_skip = tiers_.route.tail_skip;
     s.route_prior = tiers_.route.prior;
     s.vram_reserve_mib = tiers_.vram_reserve_mib;
@@ -767,6 +777,14 @@ model::Result DsModel::plan(const model::LoadRequest& req, core::LoadPlan& reads
         const program::VramReserve reserve = program::resolve_vram_reserve(req.vram_reserve_given, req.vram_reserve_mib, models::kDeepseek41Reserve.mib, 0);
         program::log_vram_reserve("basalt deepseek41", reserve);
         tiers_.vram_reserve_mib = reserve.mib;
+    }
+    if (core::exp_flag("balanced-route")) {
+        if (g.n_used != 6 || req.gpus.cards.size() != 1 || req.route.tail_skip || req.route.prior)
+            return {model::Status::Error, "deepseek41: balanced routing requires one GPU, six picks and no other routing overrides"};
+        core::OnDevice here(card_device(0));
+        constexpr size_t bytes = 6 * sizeof(unsigned long long);
+        if (cudaMalloc((void**) &route_histogram_, bytes) != cudaSuccess || cudaMemset(route_histogram_, 0, bytes) != cudaSuccess)
+            return {model::Status::Error, "deepseek41: cannot allocate routing counters"};
     }
     gpus_ = req.gpus;
     drafter_card_ = 0;

@@ -281,6 +281,14 @@ bool ExpertTier::held(int layer, int e) const {
 
 // The lossy routing flags' table, counters and zero row, once the slots are placed; off when every expert is held.
 bool ExpertTier::open_route(std::string& err) {
+    if (s_.masked_routes) {
+        const size_t bytes = (size_t) s_.n_embd * sizeof(float);
+        if (cudaMalloc((void**) &zero_row_, bytes) != cudaSuccess || cudaMemset(zero_row_, 0, bytes) != cudaSuccess) {
+            err = s_.name + ": cannot allocate masked expert row";
+            return false;
+        }
+        return true;
+    }
     if (s_.route_tail_skip <= 0 && s_.route_prior <= 0.0f) return true;
     bool all = true;
     for (int l = 0; all && l < n_layers_; ++l)
