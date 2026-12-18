@@ -275,7 +275,10 @@ int main() {
         }
         if (!ok) std::fprintf(stderr, "bounded lend: %s\n", err.c_str());
         CHECK(ok);
-        CHECK(tier.partial_lend());
+        // A unified GPU keeps the originals on the card, even when the RAM tier could hold the entire pack.
+        const bool unified = core::current_device_unified_memory();
+        CHECK(tier.main_card_homes() == (unified ? spec.diag_tier_vram : 0));
+        CHECK(tier.partial_lend() == !unified);
         auto held = [&](int l) {
             int n = 0;
             for (int e = 0; e < kExperts; ++e) n += tier.locate(l, e).dev != nullptr;
@@ -309,7 +312,21 @@ int main() {
             }
             tier.settle();
         };
-        if (ok) {
+        if (ok && unified) {
+            run(400);
+            const int64_t full = tier.slots();
+            CHECK(full == (int64_t) kLayers * spec.diag_tier_vram);
+            size_t free_b = 0, total_b = 0;
+            core::gpu_mem_info(&free_b, &total_b);
+            CHECK(!tier.lend(free_b + spec.lend_segment));
+            tier.lend_all();
+            CHECK(tier.slots() == full);
+            for (int l = 0; l < kLayers; ++l) CHECK(held(l) == spec.diag_tier_vram);
+            CHECK(bytes_right());
+            CHECK(tier.reclaim(err, /*restore=*/true));
+            run(200);
+            CHECK(bytes_right());
+        } else if (ok) {
             run(400);
             const int64_t full = tier.slots();
             int before[kLayers];
@@ -589,7 +606,7 @@ int main() {
                 std::printf("expert_tier_test: v8 compact RAM beside GPU homes ok (ram_bytes=%llu == expected=%llu)\n",
                             (unsigned long long) tier.ram_bytes(), (unsigned long long) expected_cold_bytes);
             }
-            // v8 copies-only 2-class VRAM cache (small + big slots), byte-aware fetch_impl, and capacity-safe lend/reclaim
+            // v8 2-class VRAM cache (small + big slots), byte-aware fetch_impl, and capacity-safe lend/reclaim
             {
                 core::ExpertTierSpec s2;
                 s2.area = "basalt test";
@@ -603,7 +620,7 @@ int main() {
                 s2.path = v8_path;
                 s2.fd = v8_fd;
                 s2.range = core::FileRange(v8_path, 0, v8_data.size());
-                s2.diag_tier_ram = kExperts;   // all experts pinned in RAM -> copies-only (homes_.main == 0)
+                s2.diag_tier_ram = kExperts;   // copies-only on discrete GPUs
                 s2.diag_tier_vram = 24;
                 s2.fetch_scratch = 4;
                 s2.admit_margin = 2;
@@ -699,7 +716,7 @@ int main() {
                     }
                     const int64_t slots_before = tier2.slots();
                     tier2.lend_all();
-                    CHECK(tier2.slots() == 0);
+                    CHECK(tier2.slots() == (core::current_device_unified_memory() ? slots_before : 0));
                     CHECK(tier2.reclaim(err, /*restore_lent=*/true));
                     tier2.settle();
                     CHECK(tier2.slots() == slots_before);
@@ -845,7 +862,7 @@ int main() {
                         }
                         const int64_t slots_3 = tier3.slots();
                         tier3.lend_all();
-                        CHECK(tier3.slots() == 0);
+                        CHECK(tier3.slots() == (core::current_device_unified_memory() ? slots_3 : 0));
                         CHECK(tier3.reclaim(err, /*restore_lent=*/true));
                         tier3.settle();
                         CHECK(tier3.slots() == slots_3);
