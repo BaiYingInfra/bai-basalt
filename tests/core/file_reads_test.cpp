@@ -101,6 +101,36 @@ int main() {
         }
     }
 
+    // Sector-aligned blobs can start half a page into the file or destination.
+    // Exercise the handle directly too, since a cache hit can hide a rejected read.
+    {
+        using basalt::platform::DirectFile;
+        DirectFile file;
+        CHECK(file.open(path, err, 2, true));
+        const auto unit = file.read_alignment();
+        CHECK(unit && DirectFile::alignment() % unit == 0);
+        constexpr size_t length = 1u << 20;
+        auto* buf = (uint8_t*) DirectFile::alloc_aligned(length + 12288);
+        CHECK(buf);
+        if (!buf || unit == 0) return 1;
+        for (size_t off = unit; off <= 4096; off *= 2) {
+            std::memset(buf, 0x5a, length + 12288);
+            const size_t count = length + off;
+            if (!file.submit(off, buf + off, (uint32_t) count, off, err)) {
+                CHECK(false);
+                break;
+            }
+            basalt::platform::Completion done{};
+            CHECK(file.wait(&done, 1, -1) == 1);
+            CHECK(done.ok && done.tag == off && done.bytes == count);
+            CHECK(buf[off - 1] == 0x5a && buf[off + count] == 0x5a);
+            CHECK(std::memcmp(buf + off, data.data() + off, count) == 0);
+        }
+        file.close();
+        CHECK(file.read_alignment() == DirectFile::alignment());
+        DirectFile::free_aligned(buf);
+    }
+
     // the direct path: 4096-aligned offsets, lengths and destinations land in place, no staging copy
     const std::string apath = std::string(BASALT_TEST_TMPDIR) + "/file_reads_test_aligned.bin";
     constexpr size_t kABytes = 6u << 20;   // a whole number of pages: every blob can go direct

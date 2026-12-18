@@ -6,7 +6,8 @@
 // completed through an I/O completion port, with FILE_FLAG_NO_BUFFERING unless `open` is told the file is mapped
 // elsewhere; the queue of reads is the same either way.
 //
-// Contract of every read: offset, length and buffer address are multiples of `alignment()` (4096 here).
+// Contract of every read: offset, length and buffer address are multiples of `read_alignment()`.
+// `alignment()` is always sufficient, including for allocation before opening the file.
 // Reads past end of file return the bytes that exist; `Completion::bytes` says how many.
 #pragma once
 
@@ -47,6 +48,8 @@ public:
     bool bypasses_cache() const;
     uint64_t size() const;
     static constexpr uint32_t alignment() { return 4096; }
+    /// Common granularity for the buffer, length and offset of a read on this handle.
+    uint32_t read_alignment() const;
 
     /// Queue one read. Returns false (and sets `err`) if the request could not be queued; a queued request
     /// always produces exactly one completion.

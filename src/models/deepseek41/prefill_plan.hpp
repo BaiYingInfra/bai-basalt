@@ -34,6 +34,22 @@ constexpr double kPreRouteCycles = 4.3e6;           // main card SM-cycles a tok
 constexpr double kPreRouteCyclesMxfp8 = 1.5e6;      // main card SM-cycles a token takes before routing (MXFP8 dense, measured)
 constexpr int64_t kAheadPairs = 50000;              // (token, slot) pairs from which a chunk stages its groups ahead: past a short chunk
 
+// Full launches are large enough to tile without a split reduction. Preserve a narrow
+// final launch and the original grouping if any permutation could overflow a stage.
+template<class IsResident>
+inline void resident_first(std::vector<int>& ids, const std::vector<std::vector<int32_t>>& by,
+                           int64_t capacity, IsResident resident) {
+    const size_t full = ids.size() / kStageExperts * kStageExperts;
+    if (full < 2 * kStageExperts) return;
+    std::vector<int> order(ids.begin(), ids.begin() + full);
+    std::stable_sort(order.begin(), order.end(), [&](int a, int b) { return by[(size_t) a].size() > by[(size_t) b].size(); });
+    int64_t largest = 0;
+    for (int i = 0; i < kStageExperts; ++i) largest += (int64_t) by[(size_t) order[(size_t) i]].size();
+    if (largest > capacity) return;
+    std::stable_partition(order.begin(), order.end(), resident);
+    std::copy(order.begin(), order.end(), ids.begin());
+}
+
 /// The first position that stops a read's rows short of the last layers. Each layer past `skip_layer` looks one window further
 /// back through its own window rows, and every row reaches the compressed rows of `skip_layer` anyway.
 inline int64_t far_below(int64_t stop, int n_layers, int skip_layer, int window) {

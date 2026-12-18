@@ -103,6 +103,7 @@ bool FileReads::read_buffered(const std::vector<Blob>& blobs) {
 // A piece the unbuffered read fails goes through the file cache.
 bool FileReads::read_direct(const std::vector<Blob>& blobs) {
     pieces_.clear();
+    const uint64_t unit = probe_ ? direct_.read_alignment() : kAlign;
     for (const Blob& b : blobs) {
         // A partial probe never changes the aligned direct-read plan or the batch's error handling.
         if (probe_ && platform::try_cached_read(fd_, b.dst, b.bytes, b.off)) {
@@ -110,12 +111,12 @@ bool FileReads::read_direct(const std::vector<Blob>& blobs) {
             continue;
         }
         const uint64_t end = b.off + b.bytes;
-        for (uint64_t at = b.off / kAlign * kAlign; at < end; at += kPiece) {
+        for (uint64_t at = b.off / unit * unit; at < end; at += kPiece) {
             const uint64_t lo = std::max(at, b.off), hi = std::min(at + kPiece, end);
-            const uint64_t stop = (hi + kAlign - 1) / kAlign * kAlign;
+            const uint64_t stop = (hi + unit - 1) / unit * unit;
             uint8_t* dst = b.dst + (lo - b.off);
             // the O_DIRECT contract holds: land the piece in its slot, no staging copy
-            const bool direct = at == lo && stop == hi && (reinterpret_cast<uintptr_t>(dst) % kAlign) == 0;
+            const bool direct = at == lo && stop == hi && (reinterpret_cast<uintptr_t>(dst) % unit) == 0;
             pieces_.push_back({at, (uint32_t) (stop - at), (uint32_t) (lo - at), (uint32_t) (hi - lo), dst, direct});
         }
     }

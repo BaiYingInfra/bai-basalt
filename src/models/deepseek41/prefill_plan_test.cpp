@@ -2,6 +2,8 @@
 #include "models/deepseek41/prefill_plan.hpp"
 
 #include <cstdio>
+#include <functional>
+#include <random>
 
 using namespace basalt::models::deepseek41::prefillp;
 
@@ -15,6 +17,44 @@ static int g_fail = 0;
     } while (0)
 
 int main() {
+    // Random permutations, residency and row counts: preserve each pair exactly once
+    // and never change the expert set of a partial launch.
+    {
+        std::mt19937 rng(17);
+        for (int trial = 0; trial < 1000; ++trial) {
+            const int count = trial % 385;
+            std::vector<std::vector<int32_t>> by((size_t) count);
+            std::vector<int> ids;
+            std::vector<int> widths;
+            for (int i = 0; i < count; ++i) {
+                ids.push_back(i);
+                widths.push_back(1 + (int) (rng() % 40));
+                by[(size_t) i].resize((size_t) widths.back());
+            }
+            std::shuffle(ids.begin(), ids.end(), rng);
+            const auto before = ids;
+            const int full = count / kStageExperts * kStageExperts;
+            for (int i = 0; i < full; ++i) widths[(size_t) i] = (int) by[(size_t) ids[(size_t) i]].size();
+            std::sort(widths.begin(), widths.begin() + full, std::greater<int>());
+            int capacity = 0;
+            for (int i = 0; i < std::min(full, kStageExperts); ++i) capacity += widths[(size_t) i];
+            const int delta = trial % 3 - 1;
+            const int threshold = (int) (rng() % (count + 1));
+            auto resident = [&](int e) { return e < threshold; };
+            resident_first(ids, by, capacity + delta, resident);
+            if (delta < 0 || full < 2 * kStageExperts) CHECK(ids == before);
+            else {
+                CHECK(std::equal(ids.begin() + full, ids.end(), before.begin() + full));
+                CHECK(std::is_partitioned(ids.begin(), ids.begin() + full, resident));
+                for (int i = 1; i < full; ++i) {
+                    const int a = ids[(size_t) i - 1], b = ids[(size_t) i];
+                    if (resident(a) == resident(b)) CHECK(by[(size_t) a].size() >= by[(size_t) b].size());
+                }
+                std::sort(ids.begin(), ids.end());
+                for (int i = 0; i < count; ++i) CHECK(ids[(size_t) i] == i);
+            }
+        }
+    }
     constexpr uint64_t GiB = 1ull << 30;
     // a read's rows left short: nothing from one window before its stop on reads one, at the last layer either
     {

@@ -1,5 +1,6 @@
 // src/models/deepseek41/prefill_ffn.cpp - PrefillFfnImpl setup, the routed and shared experts' main path and the dense matvec.
 #include "models/deepseek41/prefill_ffn_internal.hpp"
+#include "basalt/core/gpu_mem_info.hpp"
 
 namespace basalt::models::deepseek41 {
 
@@ -63,6 +64,7 @@ bool PrefillFfnImpl::init(std::string& err) {
         return false;
     }
     PromptHost& host = m_.prompt_host();
+    overlap_reads_ = !has_stq_ && m_.cards() == 1 && host.ring && core::current_device_unified_memory();
     slot_ = host.slot;   // the products step from expert to expert in whole blocks of the layer's two formats
     const size_t K = (size_t) g_.n_used, n = (size_t) g_.n_embd;
     max_rows_ = prefillp::stage_rows(K, cap_);
@@ -307,6 +309,51 @@ bool PrefillFfnImpl::routed(int il, int T, const float* x, const int32_t* ids, c
                            mmq::read_past_bytes(el.d_type, g_.n_ff_exp) == 0;
     if (!used.empty()) mmq::quantize(x, nullptr, xq_tok_, el.gu_type, g_.n_embd, g_.n_embd, T, st);
 
+    // The long prompt's pinned ring is idle here. Queue only routed misses in launch order,
+    // allowing later reads to overlap products of resident experts.
+    const PromptHost& host = m_.prompt_host();
+    std::vector<int> ring_index;
+    std::vector<core::FileReads::Blob> jobs;
+    std::unique_ptr<std::atomic<int>[]> ready;
+    std::atomic<size_t> cursor{0};
+    std::vector<std::jthread> readers;   // joined before jobs and their completion flags are destroyed
+    if (overlap_reads_ && zero_copy && host.ring && tier_ && !tier_->peer()) {
+        prefillp::resident_first(used, by, max_rows_, [&](int e) {
+            const auto src = tier_->locate(il - tier_lo_, e);
+            return src.dev || src.pinned;
+        });
+        ring_index.assign(used.size(), -1);
+        for (size_t i = 0; i < used.size(); ++i) {
+            const auto src = tier_->locate(il - tier_lo_, used[i]);
+            if (src.dev || src.pinned) continue;
+            if (jobs.size() == (size_t) host.ring_pieces) {
+                jobs.clear();
+                break;
+            }
+            const auto off = m_.pack().experts_range.offset + el.offset + (uint64_t) used[i] * L.bytes;
+            ring_index[i] = (int) jobs.size();
+            jobs.push_back({off, L.bytes, host.ring + jobs.size() * slot_});
+        }
+    }
+    if (!jobs.empty()) {
+        // All consumers of the previous layer's ring are ordered on this stream.
+        if (cudaStreamSynchronize(copy_) != cudaSuccess) {
+            err = "deepseek41: cannot reclaim prompt read buffers";
+            return false;
+        }
+        ready = std::make_unique<std::atomic<int>[]>(jobs.size());
+        const int fd = m_.experts_fd();
+        for (int r = 0; r < std::min<int>(kReadThreads, (int) jobs.size()); ++r) {
+            readers.emplace_back([&, fd] {
+                for (size_t i; (i = cursor.fetch_add(1)) < jobs.size();) {
+                    const auto& job = jobs[i];
+                    ready[i].store(platform::pread_all(fd, job.dst, job.bytes, job.off) ? 1 : -1);
+                    ready[i].notify_one();
+                }
+            });
+        }
+    }
+
     // the main card's rows first, in launch order; the second card's and the CPU's blocks after them
     int64_t pos = 0;
     size_t bnd_off = 0;
@@ -339,6 +386,16 @@ bool PrefillFfnImpl::routed(int il, int T, const float* x, const int32_t* ids, c
                 B.h_w_dn[q] = dst + L.down_off;
             } else if (src.pinned) {
                 cudaMemcpyAsync(dst, src.pinned, L.bytes, cudaMemcpyHostToDevice, copy_);
+                B.h_w_gu[q] = dst;
+                B.h_w_dn[q] = dst + L.down_off;
+            } else if (!jobs.empty() && ring_index[b0 + (size_t) q] >= 0) {
+                const size_t i = (size_t) ring_index[b0 + (size_t) q];
+                ready[i].wait(0);
+                if (ready[i].load() < 0) {
+                    err = "deepseek41: short read of an expert blob";
+                    return false;
+                }
+                cudaMemcpyAsync(dst, jobs[i].dst, L.bytes, cudaMemcpyHostToDevice, copy_);
                 B.h_w_gu[q] = dst;
                 B.h_w_dn[q] = dst + L.down_off;
             } else {
@@ -390,8 +447,9 @@ bool PrefillFfnImpl::routed(int il, int T, const float* x, const int32_t* ids, c
         int32_t* const bnd_d = bnd_all_ + bnd_off;
         cudaMemcpyAsync(bnd_d, bnd_h, (size_t) (nb + 1) * 4, cudaMemcpyHostToDevice, st);
         bnd_off += (size_t) (nb + 1);
-        cudaStreamWaitEvent(st, B.copied, 0);
+        // Token gathering depends only on the input and row map, not on the weights in flight.
         mmq::gather_q8(xq_tok_, T, B.tok, xq1_, rows, g_.n_embd, st);
+        cudaStreamWaitEvent(st, B.copied, 0);
         mmq::Product p;
         p.w = zero_copy ? nullptr : B.blobs;
         p.w_ptrs = zero_copy ? B.w_gu : nullptr;

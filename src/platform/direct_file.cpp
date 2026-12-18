@@ -276,6 +276,7 @@ void DirectFile::close() {
 bool DirectFile::is_open() const { return impl_->file != INVALID_HANDLE_VALUE; }
 bool DirectFile::bypasses_cache() const { return is_open() && impl_->no_buffering; }
 uint64_t DirectFile::size() const { return impl_->size; }
+uint32_t DirectFile::read_alignment() const { return alignment(); }
 
 bool DirectFile::submit(uint64_t offset, void* buffer, uint32_t length, uint64_t tag, std::string& err) {
     if (!is_open()) { err = "DirectFile: not open"; return false; }
@@ -364,6 +365,7 @@ void DirectFile::wake() {
 struct DirectFile::Impl {
     int fd = -1;
     bool no_buffering = false;
+    uint32_t granularity = DirectFile::alignment();
     uint64_t size = 0;
     std::mutex mu;
     std::condition_variable cv_work, cv_done;
@@ -395,7 +397,7 @@ struct DirectFile::Impl {
                 }
                 if (got == 0) break;   // end of file
                 total += (uint32_t) got;
-                if (no_buffering && (total % DirectFile::alignment()) != 0) break;   // unaligned short O_DIRECT read is EOF
+                if (no_buffering && (total % granularity) != 0) break;   // unaligned short O_DIRECT read is EOF
             }
             lk.lock();
             // only a waiter that found the list empty is blocked, so only the first completion needs to wake it
@@ -444,6 +446,15 @@ bool DirectFile::finish_open(const std::string& path, std::string& err, int work
     struct stat st;
     if (fstat(impl_->fd, &st) != 0) { err = "DirectFile: cannot size " + path; close(); return false; }
     impl_->size = (uint64_t) st.st_size;
+#if defined(STATX_DIOALIGN) && defined(AT_EMPTY_PATH)
+    struct statx info{};
+    if (impl_->no_buffering && statx(impl_->fd, "", AT_EMPTY_PATH, STATX_DIOALIGN, &info) == 0 &&
+        (info.stx_mask & STATX_DIOALIGN)) {
+        const uint32_t mem = info.stx_dio_mem_align, off = info.stx_dio_offset_align;
+        if (mem && off && alignment() % mem == 0 && alignment() % off == 0)
+            impl_->granularity = mem > off ? mem : off;
+    }
+#endif
     // one blocking read per thread: a drive serves random pages at its full rate only with a deep queue
     const int n = workers == 0 ? 256 : workers;
     try {
@@ -463,6 +474,7 @@ void DirectFile::close() {
     impl_->fd = -1;
     impl_->no_buffering = false;
     impl_->size = 0;
+    impl_->granularity = alignment();
     impl_->done.clear();
     impl_->queue.clear();
 }
@@ -470,10 +482,12 @@ void DirectFile::close() {
 bool DirectFile::is_open() const { return impl_->fd >= 0; }
 bool DirectFile::bypasses_cache() const { return is_open() && impl_->no_buffering; }
 uint64_t DirectFile::size() const { return impl_->size; }
+uint32_t DirectFile::read_alignment() const { return impl_->granularity; }
 
 bool DirectFile::submit(uint64_t offset, void* buffer, uint32_t length, uint64_t tag, std::string& err) {
     if (!is_open()) { err = "DirectFile: not open"; return false; }
-    if (offset % alignment() || length % alignment() || ((uintptr_t) buffer) % alignment() || length == 0) {
+    const uint32_t unit = read_alignment();
+    if (offset % unit || length % unit || ((uintptr_t) buffer) % unit || length == 0) {
         err = "DirectFile: unaligned request";
         return false;
     }
