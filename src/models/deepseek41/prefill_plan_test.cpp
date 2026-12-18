@@ -144,6 +144,38 @@ int main() {
                 }
             }
             CHECK(next == launches.size() && at == ids.size());
+            // Only complete-tile spans may move. Every other launch must retain its
+            // exact grid, expert order and offset to preserve partial reductions.
+            const auto original = ids;
+            const auto untouched = pipeline_launches(ids, by, launches, limit, 4608, 0, resident);
+            CHECK(ids == original && untouched.size() == launches.size());
+            const auto packed = pipeline_launches(ids, by, launches, limit, 4608, sms, resident);
+            auto tiled = [&](const RoutedLaunch& l) {
+                return 36LL * l.count * ((l.grid_rows + 127) / 128) >= 9LL * sms;
+            };
+            at = 0;
+            for (const auto& l : packed) {
+                CHECK(l.begin == at && l.count > 0 && l.count <= kStageExperts);
+                if (at + l.count > ids.size()) return 1;
+                int64_t sum = 0;
+                for (int i = 0; i < l.count; ++i) {
+                    const int e = ids[at + i];
+                    sum += (int64_t) by[(size_t) e].size();
+                    CHECK((int64_t) by[(size_t) e].size() <= l.grid_rows);
+                    if (tiled(l)) CHECK(resident(e) == resident(ids[at]));
+                }
+                if (tiled(l) && !resident(ids[at])) CHECK(l.count <= kReadBatch);
+                CHECK(sum == l.rows && sum <= limit);
+                at += l.count;
+            }
+            CHECK(at == ids.size() && std::is_permutation(ids.begin(), ids.end(), original.begin()));
+            for (const auto& l : launches) {
+                if (tiled(l)) continue;
+                const auto same = std::find_if(packed.begin(), packed.end(), [&](const auto& r) { return r.begin == l.begin; });
+                if (same == packed.end()) return 1;
+                CHECK(same->count == l.count && same->grid_rows == l.grid_rows);
+                for (int i = 0; i < l.count; ++i) CHECK(ids[l.begin + i] == original[l.begin + i]);
+            }
         }
         CHECK(splits > 0);
     }

@@ -92,6 +92,53 @@ inline std::vector<RoutedLaunch> routed_launches(std::vector<int>& ids, const st
     return launches;
 }
 
+// Repack only runs whose two products already use complete tiles, never split-K.
+// Separate file reads into smaller batches so a ready prefix can run without waiting
+// for the last read. Keep enough grid columns for complete tiles even for a short tail.
+constexpr int kReadBatch = kStageExperts / 2;
+
+template<class IsResident>
+inline std::vector<RoutedLaunch> pipeline_launches(std::vector<int>& ids, const std::vector<std::vector<int32_t>>& by,
+                                                   const std::vector<RoutedLaunch>& base, int64_t capacity,
+                                                   int min_dim, int sms, IsResident resident) {
+    if (sms <= 0 || min_dim <= 0) return base;
+    const int64_t columns = (min_dim + 127) / 128;
+    const int64_t waves = 9LL * sms;
+    auto full = [&](const RoutedLaunch& l) {
+        return columns * l.count * ((l.grid_rows + 127) / 128) >= waves;
+    };
+    std::vector<RoutedLaunch> out;
+    for (size_t i = 0; i < base.size();) {
+        if (!full(base[i])) {
+            out.push_back(base[i++]);
+            continue;
+        }
+        size_t at = base[i].begin;
+        while (i < base.size() && full(base[i])) ++i;
+        const size_t end = base[i-1].begin + base[i-1].count;
+        auto first = ids.begin() + (ptrdiff_t) at, last = ids.begin() + (ptrdiff_t) end;
+        std::stable_sort(first, last, [&](int a, int b) { return by[(size_t) a].size() > by[(size_t) b].size(); });
+        const auto mid = std::stable_partition(first, last, resident);
+        const size_t boundary = (size_t) (mid - ids.begin());
+        while (at < end) {
+            const size_t stop = at < boundary ? std::min(boundary, at + kStageExperts) : std::min(end, at + kReadBatch);
+            const int64_t widest = (int64_t) by[(size_t) ids[at]].size();
+            int64_t rows = widest;
+            size_t next = at + 1;
+            for (; next < stop; ++next) {
+                const int64_t n = (int64_t) by[(size_t) ids[next]].size();
+                if (rows + n > capacity) break;
+                rows += n;
+            }
+            const int count = (int) (next - at);
+            const int64_t floor = 1 + 128 * ((waves - 1) / (count * columns));
+            out.push_back({at, count, rows, std::max(widest, floor)});
+            at = next;
+        }
+    }
+    return out;
+}
+
 /// The first position that stops a read's rows short of the last layers. Each layer past `skip_layer` looks one window further
 /// back through its own window rows, and every row reaches the compressed rows of `skip_layer` anyway.
 inline int64_t far_below(int64_t stop, int n_layers, int skip_layer, int window) {

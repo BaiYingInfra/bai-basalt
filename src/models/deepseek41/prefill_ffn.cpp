@@ -354,8 +354,11 @@ bool PrefillFfnImpl::routed(int il, int T, const float* x, const int32_t* ids, c
     std::atomic<size_t> cursor{0};
     if (overlap) prefillp::resident_first(used, by, max_rows_, resident);
     const bool split = overlap && el.gu_type != GGML_TYPE_MXFP8 && el.d_type != GGML_TYPE_MXFP8;
-    const auto launches = prefillp::routed_launches(used, by, max_rows_, std::min(2 * g_.n_ff_exp, g_.n_embd),
-                                                   split ? core::plan_sms(device_) : 0, resident);
+    const int min_dim = std::min(2 * g_.n_ff_exp, g_.n_embd);
+    const int sms = split ? core::plan_sms(device_) : 0;
+    auto launches = prefillp::routed_launches(used, by, max_rows_, min_dim, sms, resident);
+    const bool pipeline = sms > 0 && T >= 256;
+    if (pipeline) launches = prefillp::pipeline_launches(used, by, launches, max_rows_, min_dim, sms, resident);
     std::vector<int> file_ids;
     std::vector<PromptRing::Slot> slots;
     std::vector<std::jthread> readers;   // joined before jobs and their completion flags are destroyed
@@ -392,9 +395,10 @@ bool PrefillFfnImpl::routed(int il, int T, const float* x, const int32_t* ids, c
         if (overflow && spill_ && spill_->unbuffered()) {
             streamed_ += L.bytes * jobs.size();
             readers.emplace_back([&] {
-                for (size_t i = 0; i < jobs.size(); i += kStageExperts) {
+                const size_t batch_size = pipeline ? prefillp::kReadBatch : kStageExperts;
+                for (size_t i = 0; i < jobs.size(); i += batch_size) {
                     std::vector<core::FileReads::Blob> batch;
-                    const size_t end = std::min(jobs.size(), i + kStageExperts);
+                    const size_t end = std::min(jobs.size(), i + batch_size);
                     for (size_t j = i; j < end; ++j)
                         if (!slots[j].hit) batch.push_back(jobs[j]);
                     if (batch.empty()) continue;
@@ -425,8 +429,36 @@ bool PrefillFfnImpl::routed(int il, int T, const float* x, const int32_t* ids, c
     // the main card's rows first, in launch order; the second card's and the CPU's blocks after them
     int64_t pos = 0;
     size_t bnd_off = 0;
+    if (pipeline) cudaEventRecord(ids_ev_in_, st);
     for (const auto& [b0, nb, rows, max_rows] : launches) {
         Stage& B = stage_[launch_++ & 1];
+        // Once the previous gate has consumed xq1_, the routing stream can gather
+        // the next batch during SwiGLU and down projection. No second Q8 arena.
+        const auto gather = pipeline ? ids_st_ : st;
+        if (pipeline) cudaStreamWaitEvent(gather, ids_ev_in_, 0);
+        int32_t* const tok_h = h_tok_[buf] + pos;
+        int32_t* const bnd_h = h_bnd_[buf] + bnd_off;
+        int32_t tok_n = 0;
+        int64_t widest = 0;
+        bnd_h[0] = 0;
+        for (int q = 0; q < nb; ++q) {
+            for (int32_t p : by[(size_t) used[b0 + (size_t) q]]) {
+                map_h[(size_t) p] = (int32_t) (pos + tok_n);
+                tok_h[tok_n++] = p / K;
+            }
+            widest = std::max<int64_t>(widest, tok_n - bnd_h[q]);
+            bnd_h[q + 1] = tok_n;
+        }
+        cudaMemcpyAsync(B.tok, tok_h, (size_t) tok_n * 4, cudaMemcpyHostToDevice, gather);
+        int32_t* const bnd_d = bnd_all_ + bnd_off;
+        cudaMemcpyAsync(bnd_d, bnd_h, (size_t) (nb + 1) * 4, cudaMemcpyHostToDevice, gather);
+        bnd_off += (size_t) (nb + 1);
+        // Token gathering depends only on the input and row map, not on the weights in flight.
+        mmq::gather_q8(xq_tok_, T, B.tok, xq1_, rows, g_.n_embd, gather);
+        if (pipeline) {
+            cudaEventRecord(ids_ev_out_, gather);
+            cudaStreamWaitEvent(st, ids_ev_out_, 0);
+        }
         cudaEventSynchronize(B.copied);                  // the pinned staging of the launch before last is free
         cudaStreamWaitEvent(copy_, B.done, 0);           // so is its device buffer
         std::vector<int> from_file;
@@ -490,23 +522,6 @@ bool PrefillFfnImpl::routed(int il, int T, const float* x, const int32_t* ids, c
             cudaMemcpyAsync(B.w_dn, B.h_w_dn, (size_t) nb * sizeof(void*), cudaMemcpyHostToDevice, copy_);
         }
         cudaEventRecord(B.copied, copy_);
-        int32_t* const tok_h = h_tok_[buf] + pos;
-        int32_t* const bnd_h = h_bnd_[buf] + bnd_off;
-        int32_t tok_n = 0;
-        bnd_h[0] = 0;
-        for (int q = 0; q < nb; ++q) {
-            for (int32_t p : by[(size_t) used[b0 + (size_t) q]]) {
-                map_h[(size_t) p] = (int32_t) (pos + tok_n);
-                tok_h[tok_n++] = p / K;
-            }
-            bnd_h[q + 1] = tok_n;
-        }
-        cudaMemcpyAsync(B.tok, tok_h, (size_t) tok_n * 4, cudaMemcpyHostToDevice, st);
-        int32_t* const bnd_d = bnd_all_ + bnd_off;
-        cudaMemcpyAsync(bnd_d, bnd_h, (size_t) (nb + 1) * 4, cudaMemcpyHostToDevice, st);
-        bnd_off += (size_t) (nb + 1);
-        // Token gathering depends only on the input and row map, not on the weights in flight.
-        mmq::gather_q8(xq_tok_, T, B.tok, xq1_, rows, g_.n_embd, st);
         cudaStreamWaitEvent(st, B.copied, 0);
         mmq::Product p;
         p.w = zero_copy ? nullptr : B.blobs;
@@ -521,9 +536,11 @@ bool PrefillFfnImpl::routed(int il, int T, const float* x, const int32_t* ids, c
         p.ids = ident_;
         p.total_rows = rows;
         p.max_rows = max_rows;
+        if (pipeline) p.opt_rows = widest;
         p.dst = gu_;
         p.ld_dst = p.w_rows;
         ctx_.run(p, st);
+        if (pipeline) cudaEventRecord(ids_ev_in_, st);
         const mmq::ClampedTails tails = clamped_tails_of(el, zero_copy ? B.w_gu : nullptr, B.blobs, bnd_d, nb);
         mmq::swiglu_clamped_quantize(gu_, nullptr, xq2_, el.d_type, rows, g_.n_ff_exp, g_.clamp_exp[(size_t) il], st, &tails);
         mmq::Product d;
@@ -539,6 +556,7 @@ bool PrefillFfnImpl::routed(int il, int T, const float* x, const int32_t* ids, c
         d.ids = ident_ + pos;
         d.total_rows = rows;
         d.max_rows = max_rows;
+        if (pipeline) d.opt_rows = widest;
         d.dst = rows_;
         d.ld_dst = g_.n_embd;
         ctx_.run(d, st);
