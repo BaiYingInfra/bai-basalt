@@ -288,7 +288,10 @@ core::ExpertTierSpec DsModel::tier_spec(int card) const {
     if (cards() == 1 && s.gpus.cards.size() == 1 && core::current_device_unified_memory()) {
         const uint64_t ram = platform::total_physical_memory();
         if (ram && s.range.bytes > ram) {
-            s.admit_uses = kAdmitMargin;
+            // Start the promotion in the first gap where the routed expert
+            // has more uses than the least used resident.
+            s.admit_uses = 1;
+            s.admit_margin = 1;
             s.cache_refills = true;
         }
     }
