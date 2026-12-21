@@ -91,42 +91,39 @@ def loading():
         done.set()
 
 
-def cache_key(path):
+def cache_key(path, draft=None):
     files = []
-    for shard in expand_shards(path):
+    inputs = expand_shards(path)
+    if draft is not None and draft != path:
+        inputs.append(draft)
+    for shard in inputs:
         st = shard.stat()
         files.append((str(shard.resolve()), st.st_size, st.st_mtime_ns, st.st_ino, st.st_ctime_ns))
-    return hashlib.sha256(json.dumps(["text-v1", files]).encode()).hexdigest()
+    return hashlib.sha256(json.dumps(["nextn-v1" if draft else "text-v1", files]).encode()).hexdigest()
 
 
-def pack(path):
+def pack(path, draft=None):
     cache = Path.home() / ".cache/BaiStudio/basalt-models"
     cache.mkdir(parents=True, exist_ok=True)
-    key = cache_key(path)
+    key = cache_key(path, draft)
     target = cache / (key + ".basalt")
     with target.with_suffix(".lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         if not target.exists():
+            cmd = [
+                sys.executable, "-IB", ROOT / "tools/convert/convert.py", "--gguf", path,
+                "--no-vision", "--compat-bf16", "--name", path.stem, "--out", target,
+            ]
             LOG.info("converting GGUF shards to Basalt format")
-            # The upstream converter publishes its result atomically.
-            subprocess.run(
-                [
-                    sys.executable,
-                    "-I",
-                    "-B",
-                    ROOT / "tools/convert/convert.py",
-                    "--gguf",
-                    path,
-                    "--no-vision",
-                    "--compat-bf16",
-                    "--name",
-                    path.stem,
-                    "--out",
-                    target,
-                ],
-                check=True,
-            )
-            if cache_key(path) != key:
+            if draft:
+                from nextn_gguf import export_nextn
+
+                with tempfile.TemporaryDirectory(dir=cache) as source:
+                    export_nextn(draft, Path(source))
+                    subprocess.run([*cmd, "--mtp-source", source], check=True)
+            else:
+                subprocess.run(cmd, check=True)
+            if cache_key(path, draft) != key:
                 target.unlink()
                 raise RuntimeError("input changed during conversion")
     return target
@@ -277,16 +274,28 @@ def deepseek(path, context, port):
     )
 
 
-def load(path, context, port):
+def load(path, context, port, spec=None):
     native = path.suffix.lower() == ".basalt"
     kv = metadata(path)["gguf_kv"] if native else GGUFFile(path).metadata
     if kv.get("general.architecture") == "deepseek41":
+        if spec not in (None, 6):
+            raise ValueError("DeepSeek 1214 requires --spec 6 (DSpark)")
         deepseek(path if native else ds_pack(path, kv), context, port)
     if native and kv.get("general.architecture") != "qwen4exp":
         raise ValueError("unsupported Basalt architecture")
     arch = kv.get("general.architecture")
     if arch not in ("qwen4exp", "minicpm5_moe", "qwen35moe"):
         raise ValueError("unsupported GGUF architecture or non-leading shard")
+    window = spec if spec is not None and spec >= 2 else 0
+    draft = None
+    if window:
+        if arch != "qwen4exp":
+            raise ValueError("--spec requires a Qwen4 MTP model or DeepSeek 1214")
+        if not native:
+            from nextn_gguf import draft_source
+
+            draft = draft_source(path, kv)
+            LOG.info("MTP source=%s", "embedded" if draft == path else draft.name)
     template = kv["tokenizer.chat_template"]
     dialect = dialect_for(arch, template, chat_protocol(kv))
     tokenizer = Tokenizer.from_metadata(kv)
@@ -301,12 +310,22 @@ def load(path, context, port):
                 print(line.rstrip(), file=sys.stderr, flush=True)
 
         ProcessEngine.stderr_sink = summarize
-        packed = path if native else pack(path)
+        packed = path if native else pack(path, draft)
+        if window:
+            from model_file import ModelFile
+
+            required = {"mtp/dense", "mtp/dense.index", "mtp/experts"}
+            if not required.issubset(ModelFile(str(packed)).names()):
+                raise ValueError("missing MTP sections: pass the original Qwen4 GGUF first shard with --spec")
+            LOG.info("MTP sections present, verify-window=%d", window)
         options = expert_options(kv, packed.stat().st_size, psutil.virtual_memory().available)
         if options:
             LOG.info("memory-mapped experts requested_slots=%s", options[-1])
+        if window:
+            # Prompt lookup can widen the requested verification window.
+            options.extend(["--suffix-draft", "0"])
         engine = ProcessEngine(
-            str(BINARY), ["--model", str(packed), "--spec", "0", "--max-context", str(context), *options], env=env
+            str(BINARY), ["--model", str(packed), "--spec", str(window), "--max-context", str(context), *options], env=env
         )
     else:
         LOG.info("loading backend=libllama-cuda arch=%s device=CUDA0", arch)
@@ -322,9 +341,11 @@ def main():
     ap.add_argument("--model", type=Path)
     ap.add_argument("--port", type=int, default=18098)
     ap.add_argument("--ctx-size", type=int, default=8192)
+    ap.add_argument("--spec", type=int, choices=range(9),
+                    help="Qwen4 MTP window 2..8 (default off, 0/1 off); DeepSeek 1214 uses 6")
     a = ap.parse_args()
     if a.check:
-        print("bai-basalt 0.8.0 (GB10) | Qwen4, Qwen3.8, MiniCPM5, Qwen3.6, DeepSeek V4.1 Flash 1214", flush=True)
+        print("bai-basalt 0.8.1 (GB10) | Qwen4, Qwen3.8, MiniCPM5, Qwen3.6, DeepSeek V4.1 Flash 1214", flush=True)
         subprocess.run([DS / "bin/basalt", "--version"], check=True)
         subprocess.run([DS_PY, "-IB", DS / "serve/server.py", "--help"], stdout=subprocess.DEVNULL, check=True)
         library()
@@ -336,7 +357,7 @@ def main():
     stop = threading.Event()
     LOG.info("starting context=%d", a.ctx_size)
     with loading():
-        service = load(a.model.resolve(strict=True), a.ctx_size, a.port)
+        service = load(a.model.resolve(strict=True), a.ctx_size, a.port, a.spec)
     service.audit = audit
     router = Router([service])
     try:

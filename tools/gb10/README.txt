@@ -1,4 +1,4 @@
-bai-basalt 0.8.0  •  AI 700 / GB10 / Linux ARM64 / CUDA 13.4
+bai-basalt 0.8.1  •  AI 700 / GB10 / Linux ARM64 / CUDA 13.4
 
 本地五模型文本服务包。解压到空目录后运行 ./bai-basalt --check
 用 ./bai-basalt --model /绝对路径/首片.gguf --port 18098 --ctx-size 8192 启动。
@@ -11,7 +11,14 @@ bai-basalt 0.8.0  •  AI 700 / GB10 / Linux ARM64 / CUDA 13.4
   MiniCPM5-15B-A2.5B Q4_K_M 和 Qwen3.6-35B-A3B UD-Q4_K_M
     使用原始 GGUF，调用内置 CUDA libllama。
 
-DeepSeek-V4.1-Flash-1214 UD-IQ2_XXS（0.8.0）
+Qwen4-35B-A3B UD-Q4_K_M 推测解码（0.8.1）
+  ./bai-basalt --model /绝对路径/首片.gguf --spec 6
+  窗口为 2 至 8，省略参数或传 0、1 关闭。优先提取 GGUF 内嵌的单层 MTP。
+  无内嵌层时，在同目录查找 mtp-Qwen4-35B-A3B-Q8_0.gguf 并核对模型名称与尺寸。
+  首次转换建议预留 36 GiB。主干转换日志中的 left out 表示分离草稿层，随后写入 mtp/ 区段。
+  普通与 MTP 缓存分开保存，窗口切换复用同一 MTP 缓存。直接传 .basalt 时须已含 MTP。
+
+DeepSeek-V4.1-Flash-1214 UD-IQ2_XXS（0.8.0 起）
   Top-6，DSpark --spec 6，GB10 单会话。建议空闲内存至少 104 GiB，先使用 8192 上下文。
   已转换时直接传 --model /绝对路径/1214.basalt，保留配套 1214.basalt.engram.gguf。
   也可设置 BAI_BASALT_DEEPSEEK_PACK 指向对应的已转换 .basalt 后传入 GGUF 首片。
