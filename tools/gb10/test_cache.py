@@ -170,5 +170,96 @@ class TestMtpProperty(unittest.TestCase):
                 launch.assert_called_once_with("pack", 8192, 18098)
 
 
+class TestVisionProperty(unittest.TestCase):
+    def test_prop_projector_selection_and_identity(self):
+        kv = {"general.name": "Qwen4-test", "qwen4exp.embedding_length": 2048}
+        meta = {"general.name": "Qwen4-test", "general.architecture": "clip", "clip.has_vision_encoder": True,
+                "clip.projector_type": "qwen3vl_merger", "clip.vision.projection_dim": 2048}
+        tensor = SimpleNamespace(offset=0, expected_bytes=lambda: 1)
+        header = SimpleNamespace(metadata=meta, data_start=0, tensors=[tensor])
+        with tempfile.TemporaryDirectory() as tmp, patch.object(gb10, "GGUFFile", return_value=header):
+            first = Path(tmp) / "main.gguf"
+            first.touch()
+            bf, fp = [first.with_name(f"mmproj-{t}.gguf") for t in ("BF16", "F16")]
+            self.assertIsNone(gb10.projector_source(first, kv, None, False))
+            with self.assertRaisesRegex(ValueError, "mmproj"):
+                gb10.projector_source(first, kv, None, True)
+            for candidate in (fp, bf):
+                candidate.write_bytes(b"data")
+                self.assertEqual(gb10.projector_source(first, kv, None, True), candidate)
+            self.assertEqual(gb10.projector_source(first, kv, fp, True), fp)
+            for field in meta:
+                with self.subTest(field=field), patch.dict(meta, {field: None}):
+                    with self.assertRaisesRegex(ValueError, "mmproj"):
+                        gb10.projector_source(first, kv, fp, False)
+            bf.write_bytes(b"")
+            self.assertEqual(gb10.projector_source(first, kv, None, True), fp)
+            keys = {(d, v): gb10.cache_key(first, d, v) for d in (None, first) for v in (None, fp, bf)}
+            self.assertEqual(len(set(keys.values())), len(keys))
+            fp.write_bytes(b"updated")
+            for (d, v), key in keys.items():
+                self.assertEqual(key != gb10.cache_key(first, d, v), v == fp)
+
+    def test_prop_vision_and_mtp_are_independent(self):
+        kv = {"general.architecture": "qwen4exp", "general.name": "Qwen4-test"}
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, HOME=tmp):
+            first, proj = Path(tmp) / "first.gguf", Path(tmp) / "mmproj.gguf"
+            first.touch()
+            proj.touch()
+
+            def convert(cmd, check):
+                self.assertEqual(cmd[cmd.index("--mmproj") + 1], proj)
+                self.assertNotIn("--no-vision", cmd)
+                Path(cmd[cmd.index("--out") + 1]).touch()
+
+            with (
+                patch.object(gb10, "GGUFFile", return_value=SimpleNamespace(metadata=kv)),
+                patch.object(gb10, "projector_source", return_value=proj),
+                patch.object(gb10.subprocess, "run", side_effect=convert) as run,
+                patch("nextn_gguf.export_nextn") as export,
+                patch("model_file.ModelFile") as model,
+                patch.object(gb10.os, "execve", side_effect=SystemExit) as launch,
+            ):
+                model.return_value.names.return_value = {"vision/mmproj"}
+                with self.assertRaises(SystemExit):
+                    gb10.load(first, None, 18098)
+                with self.assertRaisesRegex(ValueError, "MTP"):
+                    gb10.load(first, None, 18098, 6)
+                kv["qwen4exp.nextn_predict_layers"] = 1
+                with self.assertRaisesRegex(ValueError, "missing MTP"):
+                    gb10.load(first, None, 18098)
+                model.return_value.names.return_value = gb10.MTP | {"vision/mmproj"}
+                for spec in (None, *range(9)):
+                    with self.subTest(spec=spec), self.assertRaises(SystemExit):
+                        gb10.load(first, None, 18098, spec)
+                    argv = launch.call_args.args[1]
+                    flags = dict(zip(argv[3::2], argv[4::2]))
+                    self.assertEqual(len(flags) * 2, len(argv) - 3)
+                    self.assertEqual(flags["--spec"], str(6 if spec is None else spec if spec >= 2 else 0))
+                    self.assertEqual(flags["--suffix-draft"], "0")
+                    self.assertEqual(flags["--max-context"], "262144")
+                    self.assertEqual(flags["--max-running"], "8")
+                    self.assertEqual(flags["--vision"], "dynamic")
+                    self.assertEqual(flags["--health-loading"], "503")
+                self.assertEqual(run.call_count, 2)
+                export.assert_called_once()
+                with self.assertRaises(SystemExit):
+                    gb10.load(first, 4096, 18098, 6, options={"max-running": 2, "kv-pool": "on"})
+                argv = launch.call_args.args[1]
+                for flag, value in (("--max-running", "2"), ("--max-context", "4096"), ("--kv-pool", "on")):
+                    self.assertEqual(argv.count(flag), 1)
+                    self.assertEqual(argv[argv.index(flag) + 1], value)
+
+    def test_prop_incompatible_options_never_reach_pack(self):
+        with patch.object(gb10, "pack") as pack:
+            for arch in ("qwen35moe", "minicpm5_moe", "deepseek41", "qwen4exp"):
+                meta = {"general.architecture": arch, "general.name": "Flash-Next"}
+                with patch.object(gb10, "GGUFFile", return_value=SimpleNamespace(metadata=meta)):
+                    for option in (dict(vision="dynamic"), dict(mmproj=Path("mm.gguf")), dict(options={"kv": "int8"})):
+                        with self.subTest(arch=arch, option=option), self.assertRaisesRegex(ValueError, "Qwen4"):
+                            gb10.load(Path("main.gguf"), None, 18098, **option)
+            pack.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main()

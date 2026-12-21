@@ -1,6 +1,6 @@
-bai-basalt 0.8.1  •  AI 700 / GB10 / Linux ARM64 / CUDA 13.4
+bai-basalt 0.8.2  •  AI 700 / GB10 / Linux ARM64 / CUDA 13.4
 
-本地五模型文本服务包。解压到空目录后运行 ./bai-basalt --check
+本地五模型服务包。解压到空目录后运行 ./bai-basalt --check
 用 ./bai-basalt --model /绝对路径/首片.gguf --port 18098 --ctx-size 8192 启动。
 仅监听 127.0.0.1，接口为 /health、/v1/models 和 /v1/chat/completions，模型名 bai-basalt。
 一次启动一个模型。包内不含权重。切换前先停止上一个进程。
@@ -11,9 +11,20 @@ bai-basalt 0.8.1  •  AI 700 / GB10 / Linux ARM64 / CUDA 13.4
   MiniCPM5-15B-A2.5B Q4_K_M 和 Qwen3.6-35B-A3B UD-Q4_K_M
     使用原始 GGUF，调用内置 CUDA libllama。
 
-Qwen4-35B-A3B UD-Q4_K_M 推测解码（0.8.1）
+Qwen4-35B-A3B UD-Q4_K_M 图像与视频（0.8.2 起）
+  ./bai-basalt --model /绝对路径/首片.gguf
+  同目录依次匹配 mmproj-BF16.gguf、mmproj-F16.gguf、mmproj.gguf，也可显式传 --mmproj 文件。
+  --vision auto 自动识别；dynamic 要求有投影；off 保留文本模式。原生 .basalt 读取内置投影。
+  有投影时默认 --max-context 262144 --max-running 8 --kv-pool full --kv int8
+  --resident-budget-gib 6 --ple-io ram --vision dynamic --reasoning-effort none，
+  有 MTP 时默认 --spec 6 --suffix-draft 0。--ctx-size 和 --max-context 设置相同的上限。
+  首次多模态转换建议额外预留 38 GiB 磁盘空间。内存不足时可调低上下文、并发或用 --kv-pool on。
+  服务就绪以 /health 的 loaded=true 为准。向 /v1/chat/completions 发送 image_url 或 video_url，
+  可用 data URL。包内含 FFmpeg 共享库，支持 H.264、HEVC、MPEG-4 等视频解码，不处理音轨。
+
+Qwen4-35B-A3B UD-Q4_K_M 推测解码（0.8.1 起）
   ./bai-basalt --model /绝对路径/首片.gguf --spec 6
-  窗口为 2 至 8，省略参数或传 0、1 关闭。优先提取 GGUF 内嵌的单层 MTP。
+  窗口为 2 至 8，文本模式默认关闭，传 0、1 显式关闭。优先提取 GGUF 内嵌的单层 MTP。
   无内嵌层时，在同目录查找 mtp-Qwen4-35B-A3B-Q8_0.gguf 并核对模型名称与尺寸。
   首次转换建议预留 36 GiB。主干转换日志中的 left out 表示分离草稿层，随后写入 mtp/ 区段。
   普通与 MTP 缓存分开保存，窗口切换复用同一 MTP 缓存。直接传 .basalt 时须已含 MTP。

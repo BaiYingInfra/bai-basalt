@@ -21,7 +21,7 @@ GEOMETRY = tuple("qwen4exp." + key for key in (
 ))
 
 
-def draft_source(path, kv):
+def draft_source(path, kv, *, required=True):
     """Prefer a single embedded layer. Never pick a neighboring model by glob."""
     layers = kv.get("qwen4exp.nextn_predict_layers", 0)
     if layers == 1:
@@ -33,6 +33,8 @@ def draft_source(path, kv):
         raise ValueError("missing Qwen4 MTP layer and usable model name")
     draft = path.with_name(f"mtp-{name}-Q8_0.gguf")
     if not draft.is_file():
+        if not required:
+            return None
         raise ValueError(f"--spec requires an embedded Qwen4 MTP layer or {draft.name}")
     meta = GGUFFile(draft).metadata
     if (meta.get("qwen4exp.nextn_predict_layers") != 1 or
