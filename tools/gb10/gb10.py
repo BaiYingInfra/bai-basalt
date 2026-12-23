@@ -107,9 +107,14 @@ def cache_key(path, draft=None, projector=None):
     return hashlib.sha256(json.dumps([kind + ("-vision" if projector else ""), files]).encode()).hexdigest()
 
 
-def pack(path, draft=None, projector=None):
-    cache = Path.home() / ".cache/BaiStudio/basalt-models"
+def conversion_cache(cache_dir):
+    cache = Path.home() / ".cache/BaiStudio/basalt-models" if cache_dir is None else cache_dir.expanduser().resolve()
     cache.mkdir(parents=True, exist_ok=True)
+    return cache
+
+
+def pack(path, draft=None, projector=None, *, cache_dir=None):
+    cache = conversion_cache(cache_dir)
     key = cache_key(path, draft, projector)
     target = cache / (key + ".basalt")
     with target.with_suffix(".lock").open("a") as lock:
@@ -157,7 +162,7 @@ def metadata(path):
     return json.loads(ModelFile(str(path)).read("meta"))
 
 
-def ds_pack(first, kv):
+def ds_pack(first, kv, *, cache_dir=None):
     import shutil
 
     shards = expand_shards(first)
@@ -168,8 +173,7 @@ def ds_pack(first, kv):
         target = Path(override).resolve(strict=True)
     else:
         draft = first.with_name("dspark-DeepSeek-V4.1-Flash-1214-Q8_0.gguf")
-        cache = Path.home() / ".cache/BaiStudio/basalt-models"
-        cache.mkdir(parents=True, exist_ok=True)
+        cache = conversion_cache(cache_dir)
 
         def key():
             st = draft.stat()
@@ -334,7 +338,7 @@ def qwen_server(model, context, port, window, visual, options):
     os.execve(sys.executable, argv, server_env())
 
 
-def load(path, context, port, spec=None, *, vision="auto", mmproj=None, options=None):
+def load(path, context, port, spec=None, *, vision="auto", mmproj=None, cache_dir=None, options=None):
     from model_file import ModelFile
 
     native = path.suffix.lower() == ".basalt"
@@ -350,7 +354,7 @@ def load(path, context, port, spec=None, *, vision="auto", mmproj=None, options=
     if arch == "deepseek41":
         if spec not in (None, 6):
             raise ValueError("DeepSeek 1214 requires --spec 6 (DSpark)")
-        deepseek(path if native else ds_pack(path, kv), context or 8192, port)
+        deepseek(path if native else ds_pack(path, kv, cache_dir=cache_dir), context or 8192, port)
     if native and arch != "qwen4exp":
         raise ValueError("unsupported Basalt architecture")
     if arch not in ("qwen4exp", "minicpm5_moe", "qwen35moe"):
@@ -388,7 +392,7 @@ def load(path, context, port, spec=None, *, vision="auto", mmproj=None, options=
     else:
         window = 0
     if arch == "qwen4exp":
-        packed = path if native else pack(path, draft, projector)
+        packed = path if native else pack(path, draft, projector, cache_dir=cache_dir)
         if window or visual:
             if not native:
                 sections = set(ModelFile(str(packed)).names())
@@ -436,6 +440,8 @@ def main():
     ap = argparse.ArgumentParser(allow_abbrev=False)
     ap.add_argument("--check", action="store_true")
     ap.add_argument("--model", type=Path)
+    ap.add_argument("--cache-dir", type=Path,
+                    help="GGUF conversion cache directory (default: ~/.cache/BaiStudio/basalt-models)")
     ap.add_argument("--port", type=int, default=18098)
     ap.add_argument("--ctx-size", "--max-context", type=int, help="default 262144 with vision, 8192 for text")
     ap.add_argument("--host", choices=["127.0.0.1"])
@@ -454,7 +460,7 @@ def main():
                     help="Qwen4 MTP window 2..8 (auto 6 with vision and MTP, 0/1 off); DeepSeek 1214 uses 6")
     a = ap.parse_args()
     if a.check:
-        print("bai-basalt 0.8.2 (GB10) | Qwen4, Qwen3.8, MiniCPM5, Qwen3.6, DeepSeek V4.1 Flash 1214", flush=True)
+        print("bai-basalt 0.8.3 (GB10) | Qwen4, Qwen3.8, MiniCPM5, Qwen3.6, DeepSeek V4.1 Flash 1214", flush=True)
         subprocess.run([DS / "bin/basalt", "--version"], check=True)
         subprocess.run([DS_PY, "-IB", DS / "serve/server.py", "--help"], stdout=subprocess.DEVNULL, check=True)
         library()
@@ -481,7 +487,7 @@ def main():
     LOG.info("starting context=%s", a.ctx_size or "auto")
     with loading():
         service = load(a.model.resolve(strict=True), a.ctx_size, a.port, a.spec,
-                       vision=a.vision, mmproj=a.mmproj, options=options)
+                       vision=a.vision, mmproj=a.mmproj, cache_dir=a.cache_dir, options=options)
     service.audit = audit
     router = Router([service])
     try:

@@ -36,8 +36,10 @@ class Conversion(unittest.TestCase):
                 self.assertTrue(Path(str(target) + ".engram.gguf").samefile(shards[-1]))
                 target.write_bytes(b"pack")
 
+            cache = Path(root) / "磁盘 cache" / "deepseek"
+
             def pack():
-                return gb10.ds_pack(shards[0], kv)
+                return gb10.ds_pack(shards[0], kv, cache_dir=cache)
 
             with patch("shutil.disk_usage", return_value=SimpleNamespace(free=0)):
                 with self.assertRaisesRegex(ValueError, "166 GiB"):
@@ -53,6 +55,11 @@ class Conversion(unittest.TestCase):
                 self.assertFalse(list(Path(root).rglob("*.basalt*")))
                 run.side_effect = convert
                 result = pack()
+                self.assertEqual(result.parent.parent, cache)
+                self.assertTrue((cache / (result.parent.name + ".lock")).exists())
+                self.assertFalse((Path(root) / ".cache").exists())
+                with patch.dict(os.environ, BAI_BASALT_DEEPSEEK_PACK=str(result)):
+                    self.assertEqual(gb10.ds_pack(shards[0], kv, cache_dir=shards[0]), result)
                 self.assertEqual(result.read_bytes(), b"pack")
                 self.assertEqual(result, pack())
                 self.assertEqual(run.call_count, 2)
@@ -64,6 +71,65 @@ class Conversion(unittest.TestCase):
                     self.assertEqual(run.call_count, index)
                     result = updated
 
+
+
+class TestCacheDirProperty(unittest.TestCase):
+    def test_prop_cli_selects_conversion_directory(self):
+        from contextlib import chdir
+
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, HOME=tmp), chdir(tmp):
+            first = Path(tmp) / "model.gguf"
+            first.touch()
+            default = Path(tmp) / ".cache/BaiStudio/basalt-models"
+            custom = Path(tmp) / "缓存 files" / "nested"
+            key = gb10.cache_key(first)
+
+            def convert(command, check):
+                Path(command[command.index("--out") + 1]).touch()
+
+            kv = {"general.architecture": "qwen4exp", "general.name": "Qwen4-test"}
+            with (
+                patch.object(gb10, "configure_log"),
+                patch.object(gb10, "GGUFFile", return_value=SimpleNamespace(metadata=kv)),
+                patch.object(gb10.subprocess, "run", side_effect=convert) as run,
+                patch.object(gb10.os, "execve", side_effect=SystemExit) as launch,
+            ):
+                for arg, expected, count in (
+                    (None, default, 1), ("缓存 files/nested", custom, 2),
+                    ("~/缓存 files/nested", custom, 2), (str(custom), custom, 2), (None, default, 2),
+                ):
+                    argv = ["bai-basalt", "--model", str(first), "--max-running", "1"]
+                    if arg is not None:
+                        argv.extend(["--cache-dir", arg])
+                    with self.subTest(arg=arg), patch.object(sys, "argv", argv):
+                        with self.assertRaises(SystemExit):
+                            gb10.main()
+                        args = launch.call_args.args[1]
+                        self.assertNotIn("--cache-dir", args)
+                        self.assertEqual(args[args.index("--model") + 1], expected / (key + ".basalt"))
+                        self.assertTrue((expected / (key + ".lock")).is_file())
+                        self.assertEqual(run.call_count, count)
+
+    def test_prop_direct_load_skips_conversion_cache(self):
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(gb10, "Tokenizer"), patch.object(gb10, "dialect_for"),
+            patch.object(gb10, "chat_protocol"), patch.object(gb10, "Service"),
+            patch.object(gb10, "GgufEngine"), patch.object(gb10, "ProcessEngine"),
+            patch("model_file.ModelFile"),
+        ):
+            cache = Path(tmp) / "unused"
+            for arch in ("qwen35moe", "minicpm5_moe", "qwen4exp"):
+                kv = {"general.architecture": arch, "tokenizer.chat_template": "test"}
+                model = Path(tmp) / ("model.basalt" if arch == "qwen4exp" else "model.gguf")
+                model.touch()
+                with (
+                    self.subTest(arch=arch),
+                    patch.object(gb10, "GGUFFile", return_value=SimpleNamespace(metadata=kv)),
+                    patch.object(gb10, "metadata", return_value={"gguf_kv": kv}),
+                ):
+                    gb10.load(model, None, 18098, cache_dir=cache)
+                    self.assertFalse(cache.exists())
 
 
 class TestMtpProperty(unittest.TestCase):
@@ -163,10 +229,11 @@ class TestMtpProperty(unittest.TestCase):
         for spec in (None, 6):
             kv = {"general.architecture": "deepseek41"}
             with (patch.object(gb10, "GGUFFile", return_value=SimpleNamespace(metadata=kv)),
-                  patch.object(gb10, "ds_pack", return_value="pack"),
+                  patch.object(gb10, "ds_pack", return_value="pack") as pack,
                   patch.object(gb10, "deepseek", side_effect=SystemExit) as launch):
                 with self.assertRaises(SystemExit):
-                    gb10.load(Path("main.gguf"), 8192, 18098, spec)
+                    gb10.load(Path("main.gguf"), 8192, 18098, spec, cache_dir=Path("cache"))
+                pack.assert_called_once_with(Path("main.gguf"), kv, cache_dir=Path("cache"))
                 launch.assert_called_once_with("pack", 8192, 18098)
 
 
